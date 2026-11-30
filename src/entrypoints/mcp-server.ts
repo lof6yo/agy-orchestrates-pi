@@ -66,10 +66,6 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
           .boolean()
           .optional()
           .describe("When true, pass --no-session so the session is not persisted."),
-        offline: z
-          .boolean()
-          .optional()
-          .describe("When true, pass --offline to disable network catalog refreshes."),
         worktree: z
           .boolean()
           .optional()

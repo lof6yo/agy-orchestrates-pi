@@ -81,7 +81,6 @@ For concurrent coding tasks in the same git repository:
   - `tools`: allowlist or `+name` / `-name` modifiers
   - `appendSystemPrompt`: extra instructions or prompt file path
   - `ephemeral: true`: pass `--no-session` for one-off tasks
-  - `offline: true`: pass `--offline`
 - **Abort (`pi_abort`)**:
   - `pi_abort({ taskId })` aborts the active run while keeping the **Pi Worker** session alive for `pi_send`.
   - `pi_abort({ taskId, terminate: true })` closes/terminates the subprocess.

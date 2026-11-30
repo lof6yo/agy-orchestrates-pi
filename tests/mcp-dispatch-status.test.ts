@@ -398,6 +398,12 @@ describe("MCP pi_dispatch and pi_status", () => {
       });
     `);
 
+    const toolsList = await ctx.client.listTools();
+    const dispatchTool = toolsList.tools.find((t) => t.name === "pi_dispatch");
+    assert.ok(dispatchTool);
+    const props = (dispatchTool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
+    assert.equal("offline" in props, false, "pi_dispatch schema must not expose offline override");
+
     // 1. Default dispatch
     const defRes = await ctx.client.callTool({
       name: "pi_dispatch",
@@ -483,8 +489,12 @@ describe("MCP pi_dispatch and pi_status", () => {
     `);
 
     const wsA = path.join(ctx.tempDir, "ws-a");
+    const wsASub = path.join(wsA, "packages", "app");
+    const wsAPrefix = path.join(ctx.tempDir, "ws-a-other");
     const wsB = path.join(ctx.tempDir, "ws-b");
     fs.mkdirSync(wsA);
+    fs.mkdirSync(wsASub, { recursive: true });
+    fs.mkdirSync(wsAPrefix);
     fs.mkdirSync(wsB);
 
     const resA = await ctx.client.callTool({
@@ -493,6 +503,18 @@ describe("MCP pi_dispatch and pi_status", () => {
     });
     const taskA = parseToolJson<{ taskId: string }>(resA);
 
+    const resASub = await ctx.client.callTool({
+      name: "pi_dispatch",
+      arguments: { prompt: "ok-sub", cwd: wsASub },
+    });
+    const taskASub = parseToolJson<{ taskId: string }>(resASub);
+
+    const resAPrefix = await ctx.client.callTool({
+      name: "pi_dispatch",
+      arguments: { prompt: "ok-prefix", cwd: wsAPrefix },
+    });
+    const taskAPrefix = parseToolJson<{ taskId: string }>(resAPrefix);
+
     const resB = await ctx.client.callTool({
       name: "pi_dispatch",
       arguments: { prompt: "crash", cwd: wsB },
@@ -500,6 +522,8 @@ describe("MCP pi_dispatch and pi_status", () => {
     const taskB = parseToolJson<{ taskId: string }>(resB);
 
     await waitForStatus<{ status: string }>(ctx.client, taskA.taskId, (s) => s.status === "completed");
+    await waitForStatus<{ status: string }>(ctx.client, taskASub.taskId, (s) => s.status === "completed");
+    await waitForStatus<{ status: string }>(ctx.client, taskAPrefix.taskId, (s) => s.status === "completed");
     const failedB = await waitForStatus<{ status: string; error: string | null }>(
       ctx.client,
       taskB.taskId,
@@ -508,15 +532,15 @@ describe("MCP pi_dispatch and pi_status", () => {
     assert.ok(failedB.error?.includes("exit code 2"));
     assert.ok(failedB.error?.includes("fatal provider auth error"));
 
-    // Workspace-filtered listing
+    // Workspace-filtered listing includes workspace root and subdirectories, excluding sibling prefixes
     const listARes = await ctx.client.callTool({
       name: "pi_status",
       arguments: { cwd: wsA },
     });
     const listA = parseToolJson<{ tasks: Array<{ taskId: string }> }>(listARes);
     assert.deepEqual(
-      listA.tasks.map((t) => t.taskId),
-      [taskA.taskId],
+      new Set(listA.tasks.map((t) => t.taskId)),
+      new Set([taskA.taskId, taskASub.taskId]),
     );
 
     const listAllRes = await ctx.client.callTool({
@@ -524,7 +548,7 @@ describe("MCP pi_dispatch and pi_status", () => {
       arguments: {},
     });
     const listAll = parseToolJson<{ tasks: Array<{ taskId: string }> }>(listAllRes);
-    assert.equal(listAll.tasks.length, 2);
+    assert.equal(listAll.tasks.length, 4);
 
     // Stale PID reconciliation: write a fake running snapshot with a dead PID
     const deadPidResult = spawnSync(process.execPath, ["-e", "process.exit(0)"]);

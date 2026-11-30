@@ -1,5 +1,6 @@
 import path from "node:path";
-import { StateStore, type TaskSnapshot } from "../core/state-store.ts";
+import { StateStore, matchesTaskCwd, type TaskSnapshot } from "../core/state-store.ts";
+import { readStdinUtf8 } from "./hook-utils.ts";
 
 export interface StopHookInput {
   conversationId?: string;
@@ -17,11 +18,6 @@ export type StopHookOutput =
       decision: "continue";
       reason: string;
     };
-
-function isSameOrSubpath(candidatePath: string, rootPath: string): boolean {
-  const rel = path.relative(rootPath, candidatePath);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
 
 function collectWorkspaceRoots(input: StopHookInput): string[] {
   const roots = new Set<string>();
@@ -89,17 +85,11 @@ export function evaluateStopHook(
     return {};
   }
 
-  const activeTasks = store.listTasks().filter((task) => {
+  const activeTasks = store.listTasks(undefined, { reconcile: false }).filter((task) => {
     if (task.status !== "running" && task.status !== "needs_input") {
       return false;
     }
-    const candidates = [task.cwd, task.workspaceCwd, task.repoRoot].filter(
-      (p): p is string => typeof p === "string" && p.length > 0,
-    );
-    return candidates.some((candidate) => {
-      const resolved = path.resolve(candidate);
-      return workspaceRoots.some((root) => isSameOrSubpath(resolved, root));
-    });
+    return workspaceRoots.some((root) => matchesTaskCwd(task, root));
   });
 
   if (activeTasks.length === 0) {
@@ -111,14 +101,6 @@ export function evaluateStopHook(
     decision: "continue",
     reason: buildContinueReason(store, primaryCwd, activeTasks),
   };
-}
-
-async function readStdinUtf8(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 async function main(): Promise<void> {

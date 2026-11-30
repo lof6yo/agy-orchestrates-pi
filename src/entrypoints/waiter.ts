@@ -92,14 +92,14 @@ function loadMatchingTasks(store: StateStore, options: WaiterCliOptions): TaskSn
     for (const id of options.taskIds) {
       if (seen.has(id)) continue;
       seen.add(id);
-      const task = store.readTask(id);
+      const task = store.readTask(id, { reconcile: false });
       if (task) tasks.push(task);
     }
     return tasks;
   }
 
   const cwdFilter = options.all ? undefined : (options.cwd ?? process.cwd());
-  return store.listTasks(cwdFilter);
+  return store.listTasks(cwdFilter, { reconcile: false });
 }
 
 function printResult(result: WaiterResult): void {

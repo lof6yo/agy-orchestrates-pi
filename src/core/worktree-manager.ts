@@ -5,11 +5,13 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-export interface WorktreeAllocation {
+export interface WorktreeRef {
   repoRoot: string;
   worktreePath: string;
   branch: string;
 }
+
+export type WorktreeAllocation = WorktreeRef;
 
 export interface WorktreeSummary {
   worktreePath: string;
@@ -110,11 +112,8 @@ export class WorktreeManager {
   /**
    * Inspect live working-tree status, commits ahead of repo HEAD, and diff stat for a Worktree.
    */
-  async summarizeWorktree(
-    repoRoot: string,
-    worktreePath: string,
-    branch: string,
-  ): Promise<WorktreeSummary> {
+  async summarizeWorktree(ref: WorktreeRef): Promise<WorktreeSummary> {
+    const { repoRoot, worktreePath, branch } = ref;
     if (!fs.existsSync(worktreePath)) {
       return {
         worktreePath,
@@ -175,11 +174,10 @@ export class WorktreeManager {
    * Remove a task's Worktree and/or delete its branch without ever auto-merging.
    */
   async cleanupWorktree(
-    repoRoot: string,
-    worktreePath: string,
-    branch: string,
+    ref: WorktreeRef,
     options: RemoveWorktreeOptions,
   ): Promise<RemoveWorktreeResult> {
+    const { repoRoot, worktreePath, branch } = ref;
     let worktreeRemoved = false;
     let branchDeleted = false;
 

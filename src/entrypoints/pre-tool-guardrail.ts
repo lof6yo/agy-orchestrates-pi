@@ -1,4 +1,6 @@
 import path from "node:path";
+import { isSameOrSubpath } from "../core/paths.ts";
+import { readStdinUtf8 } from "./hook-utils.ts";
 
 export interface PreToolUseInput {
   toolCall?: {
@@ -17,11 +19,6 @@ export interface PreToolUseOutput {
 
 const GUARDED_TOOLS = new Set(["edit_file", "write_file"]);
 const ALLOWED_DOC_EXTENSIONS = new Set([".md", ".mdx", ".txt"]);
-
-function isSameOrSubpath(candidatePath: string, rootPath: string): boolean {
-  const rel = path.relative(path.resolve(rootPath), path.resolve(candidatePath));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
 
 function extractTargetPath(args?: Record<string, unknown>): string | null {
   if (!args) return null;
@@ -72,14 +69,6 @@ export function evaluatePreToolGuardrail(input: PreToolUseInput): PreToolUseOutp
     decision: "deny",
     reason: `Direct ${toolName} on "${targetPath}" is blocked by the opt-in pi-bridge PreToolUse guardrail. Delegate coding changes to a Pi Worker via pi_dispatch instead (or disable this guardrail in hooks.json).`,
   };
-}
-
-async function readStdinUtf8(): Promise<string> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 async function main(): Promise<void> {

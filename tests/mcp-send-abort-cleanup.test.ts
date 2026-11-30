@@ -542,12 +542,19 @@ describe("MCP pi_send, pi_abort, and pi_cleanup", () => {
     `);
 
     const wsA = path.join(ctx.tempDir, "ws-a");
+    const wsASub = path.join(wsA, "packages", "app");
+    const wsAPrefix = path.join(ctx.tempDir, "ws-a-other");
     const wsB = path.join(ctx.tempDir, "ws-b");
     fs.mkdirSync(wsA);
+    fs.mkdirSync(wsASub, { recursive: true });
+    fs.mkdirSync(wsAPrefix);
     fs.mkdirSync(wsB);
 
     const a1 = parseToolJson<{ taskId: string; pid: number }>(
       await ctx.client.callTool({ name: "pi_dispatch", arguments: { prompt: "done-a", cwd: wsA } }),
+    );
+    const aSub = parseToolJson<{ taskId: string; pid: number }>(
+      await ctx.client.callTool({ name: "pi_dispatch", arguments: { prompt: "done-a-sub", cwd: wsASub } }),
     );
     const a2 = parseToolJson<{ taskId: string; pid: number }>(
       await ctx.client.callTool({
@@ -555,11 +562,16 @@ describe("MCP pi_send, pi_abort, and pi_cleanup", () => {
         arguments: { prompt: "stay-running", cwd: wsA },
       }),
     );
+    const aPrefix = parseToolJson<{ taskId: string; pid: number }>(
+      await ctx.client.callTool({ name: "pi_dispatch", arguments: { prompt: "done-prefix", cwd: wsAPrefix } }),
+    );
     const b1 = parseToolJson<{ taskId: string; pid: number }>(
       await ctx.client.callTool({ name: "pi_dispatch", arguments: { prompt: "done-b", cwd: wsB } }),
     );
 
     await waitForStatus(ctx.client, a1.taskId, (s) => s.status === "completed");
+    await waitForStatus(ctx.client, aSub.taskId, (s) => s.status === "completed");
+    await waitForStatus(ctx.client, aPrefix.taskId, (s) => s.status === "completed");
     await waitForStatus(ctx.client, b1.taskId, (s) => s.status === "completed");
 
     const cleanupARes = await ctx.client.callTool({
@@ -573,17 +585,19 @@ describe("MCP pi_send, pi_abort, and pi_cleanup", () => {
     }>(cleanupARes);
 
     assert.deepEqual(
-      cleanedA.cleaned.map((c) => c.taskId),
-      [a1.taskId],
+      new Set(cleanedA.cleaned.map((c) => c.taskId)),
+      new Set([a1.taskId, aSub.taskId]),
     );
-    assert.equal(cleanedA.cleaned[0]?.exited, true);
+    assert.ok(cleanedA.cleaned.every((c) => c.exited === true));
     assert.deepEqual(
       cleanedA.skipped.map((s) => s.taskId),
       [a2.taskId],
     );
 
     assert.throws(() => process.kill(a1.pid, 0), { code: "ESRCH" });
+    assert.throws(() => process.kill(aSub.pid, 0), { code: "ESRCH" });
     assert.doesNotThrow(() => process.kill(a2.pid, 0));
+    assert.doesNotThrow(() => process.kill(aPrefix.pid, 0));
     assert.doesNotThrow(() => process.kill(b1.pid, 0));
 
     // Refuses to clean up active task by taskId without force
