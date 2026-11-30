@@ -41,6 +41,7 @@ export interface DispatchResult {
   pid: number | null;
   startedAt: string;
   updatedAt: string;
+  waitCommand: string;
 }
 
 interface ManagedWorker {
@@ -125,6 +126,7 @@ export class WorkerManager {
 
   constructor(store?: StateStore) {
     this.store = store ?? new StateStore();
+    this.store.ensureWaiterStaged();
   }
 
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
@@ -227,6 +229,7 @@ export class WorkerManager {
       pid: worker.snapshot.pid,
       startedAt: worker.snapshot.startedAt,
       updatedAt: worker.snapshot.updatedAt,
+      waitCommand: this.store.buildWaitCommand(cwd, [taskId]),
     };
   }
 
