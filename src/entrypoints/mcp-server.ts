@@ -70,6 +70,12 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
           .boolean()
           .optional()
           .describe("When true, pass --offline to disable network catalog refreshes."),
+        worktree: z
+          .boolean()
+          .optional()
+          .describe(
+            "When true, allocate an isolated git branch (pi-bridge/<taskId>) and Worktree under the runtime state directory for parallel Pi Workers.",
+          ),
       },
     },
     async (args) => {
@@ -164,7 +170,7 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
     },
     async (args) => {
       try {
-        const result = manager.status(args);
+        const result = await manager.status(args);
         return formatJsonResult(result);
       } catch (error) {
         return formatErrorResult(error);
@@ -214,7 +220,19 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
         force: z
           .boolean()
           .optional()
-          .describe("When true, also abort and terminate active running tasks."),
+          .describe(
+            "When true, also abort/terminate active running tasks and force-remove dirty worktrees or unmerged branches.",
+          ),
+        removeWorktree: z
+          .boolean()
+          .optional()
+          .describe("When true, remove the git Worktree directory for worktree-backed tasks."),
+        deleteBranch: z
+          .boolean()
+          .optional()
+          .describe(
+            "When true, delete the task branch (pi-bridge/<taskId>) without auto-merging (uses safe -d unless force is true).",
+          ),
       },
     },
     async (args) => {

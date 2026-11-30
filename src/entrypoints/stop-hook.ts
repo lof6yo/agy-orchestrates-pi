@@ -93,8 +93,13 @@ export function evaluateStopHook(
     if (task.status !== "running" && task.status !== "needs_input") {
       return false;
     }
-    const taskCwd = path.resolve(task.cwd);
-    return workspaceRoots.some((root) => isSameOrSubpath(taskCwd, root));
+    const candidates = [task.cwd, task.workspaceCwd, task.repoRoot].filter(
+      (p): p is string => typeof p === "string" && p.length > 0,
+    );
+    return candidates.some((candidate) => {
+      const resolved = path.resolve(candidate);
+      return workspaceRoots.some((root) => isSameOrSubpath(resolved, root));
+    });
   });
 
   if (activeTasks.length === 0) {

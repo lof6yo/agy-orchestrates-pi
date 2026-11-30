@@ -3258,8 +3258,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path4) {
-      let input = path4;
+    function removeDotSegments(path5) {
+      let input = path5;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3333,11 +3333,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path4) {
-      if (path4 === "" || path4[0] === "/") {
-        return removeDotSegments(path4);
+    function removeDotSegmentsRelative(path5) {
+      if (path5 === "" || path5[0] === "/") {
+        return removeDotSegments(path5);
       }
-      const segments = path4.split("/");
+      const segments = path5.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -3700,8 +3700,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path4 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path4 && path4 !== "/" ? path4 : void 0;
+        const path5 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path5 && path5 !== "/" ? path5 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -7238,12 +7238,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs4, exportName) {
+    function addFormats(ajv, list, fs5, exportName) {
       var _a;
       var _b;
       (_a = (_b = ajv.opts.code).formats) !== null && _a !== void 0 ? _a : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs4[f]);
+        ajv.addFormat(f, fs5[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -7729,8 +7729,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path4, errorMaps, issueData } = params;
-  const fullPath = [...path4, ...issueData.path || []];
+  const { data, path: path5, errorMaps, issueData } = params;
+  const fullPath = [...path5, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -7846,11 +7846,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path4, key) {
+  constructor(parent, value, path5, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path4;
+    this._path = path5;
     this._key = key;
   }
   get path() {
@@ -11488,10 +11488,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path4) {
-  if (!path4)
+function getElementAtPath(obj, path5) {
+  if (!path5)
     return obj;
-  return path4.reduce((acc, key) => acc?.[key], obj);
+  return path5.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11811,11 +11811,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path4, issues) {
+function prefixIssues(path5, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path4);
+    iss.path.unshift(path5);
     return iss;
   });
 }
@@ -15228,11 +15228,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path4) {
-  if (path4.length === 0) {
+function getDotPath(path5) {
+  if (path5.length === 0) {
     return "object root";
   }
-  return path4.reduce((acc, seg, index) => {
+  return path5.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -21562,8 +21562,8 @@ var StdioServerTransport = class {
 
 // src/core/worker-manager.ts
 import crypto2 from "node:crypto";
-import fs3 from "node:fs";
-import path3 from "node:path";
+import fs4 from "node:fs";
+import path4 from "node:path";
 
 // src/rpc/pi-rpc-client.ts
 import { EventEmitter } from "node:events";
@@ -21987,6 +21987,13 @@ import os2 from "node:os";
 import path2 from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+function matchesTaskCwd(snapshot, cwdFilter) {
+  const normalizedFilter = path2.resolve(cwdFilter);
+  const candidates = [snapshot.cwd, snapshot.workspaceCwd, snapshot.repoRoot];
+  return candidates.some(
+    (candidate) => typeof candidate === "string" && candidate.length > 0 && path2.resolve(candidate) === normalizedFilter
+  );
+}
 function resolveStateDir(overrideDir) {
   const configured = overrideDir?.trim() || process.env.PI_BRIDGE_STATE_DIR?.trim();
   if (configured) {
@@ -22028,10 +22035,12 @@ var StateStore = class {
   stateDir;
   tasksDir;
   logsDir;
+  worktreesDir;
   constructor(stateDir) {
     this.stateDir = resolveStateDir(stateDir);
     this.tasksDir = path2.join(this.stateDir, "tasks");
     this.logsDir = path2.join(this.stateDir, "logs");
+    this.worktreesDir = path2.join(this.stateDir, "worktrees");
     fs2.mkdirSync(this.tasksDir, { recursive: true, mode: 448 });
     fs2.mkdirSync(this.logsDir, { recursive: true, mode: 448 });
   }
@@ -22109,7 +22118,7 @@ var StateStore = class {
       try {
         const raw = fs2.readFileSync(filePath, "utf8");
         const snapshot = this.reconcileStalePid(JSON.parse(raw));
-        if (normalizedFilter && path2.resolve(snapshot.cwd) !== normalizedFilter) {
+        if (normalizedFilter && !matchesTaskCwd(snapshot, normalizedFilter)) {
           continue;
         }
         tasks.push(snapshot);
@@ -22151,6 +22160,158 @@ var StateStore = class {
   }
   stderrFilePath(taskId) {
     return path2.join(this.logsDir, `${taskId}.stderr`);
+  }
+};
+
+// src/core/worktree-manager.ts
+import { execFile } from "node:child_process";
+import fs3 from "node:fs";
+import path3 from "node:path";
+import { promisify } from "node:util";
+var execFileAsync = promisify(execFile);
+function formatGitError(err) {
+  if (err && typeof err === "object") {
+    const gitErr = err;
+    const stderr = typeof gitErr.stderr === "string" ? gitErr.stderr.trim() : "";
+    if (stderr) return stderr;
+    if (typeof gitErr.message === "string" && gitErr.message.trim()) {
+      return gitErr.message.trim();
+    }
+  }
+  return String(err);
+}
+async function runGit(cwd, args) {
+  const { stdout } = await execFileAsync("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 4 * 1024 * 1024
+  });
+  return stdout;
+}
+var WorktreeManager = class {
+  worktreesDir;
+  constructor(worktreesDir) {
+    this.worktreesDir = path3.resolve(worktreesDir);
+  }
+  /**
+   * Validate that `cwd` is inside a git repository with an existing HEAD commit,
+   * then create branch `pi-bridge/<taskId>` and Worktree `<worktreesDir>/<taskId>`.
+   */
+  async createWorktree(cwd, taskId) {
+    let repoRoot;
+    try {
+      repoRoot = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).trim();
+    } catch (err) {
+      throw new Error(
+        `Worktree isolation requires a git repository (${cwd}): ${formatGitError(err)}`
+      );
+    }
+    try {
+      await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+    } catch (err) {
+      throw new Error(
+        `Git repository has no commits yet; cannot create worktree (${repoRoot}): ${formatGitError(err)}`
+      );
+    }
+    const branch = `pi-bridge/${taskId}`;
+    const worktreePath = path3.join(this.worktreesDir, taskId);
+    fs3.mkdirSync(this.worktreesDir, { recursive: true, mode: 448 });
+    try {
+      await runGit(repoRoot, ["worktree", "add", "-b", branch, worktreePath, "HEAD"]);
+    } catch (err) {
+      throw new Error(
+        `Failed to create git worktree at ${worktreePath} on branch ${branch}: ${formatGitError(err)}`
+      );
+    }
+    return {
+      repoRoot: path3.resolve(repoRoot),
+      worktreePath: path3.resolve(worktreePath),
+      branch
+    };
+  }
+  /**
+   * Inspect live working-tree status, commits ahead of repo HEAD, and diff stat for a Worktree.
+   */
+  async summarizeWorktree(repoRoot, worktreePath, branch) {
+    if (!fs3.existsSync(worktreePath)) {
+      return {
+        worktreePath,
+        branch,
+        gitStatus: null,
+        commitsAhead: null,
+        diffStat: null
+      };
+    }
+    const gitStatus = (await runGit(worktreePath, ["status", "--short"])).trimEnd();
+    let repoHead = null;
+    try {
+      repoHead = (await runGit(repoRoot, ["rev-parse", "HEAD"])).trim();
+    } catch {
+      repoHead = null;
+    }
+    let commitsAhead = null;
+    let diffBase = "HEAD";
+    if (repoHead) {
+      const countRaw = (await runGit(worktreePath, ["rev-list", "--count", `${repoHead}..HEAD`])).trim();
+      const parsed = Number.parseInt(countRaw, 10);
+      commitsAhead = Number.isFinite(parsed) ? parsed : 0;
+      try {
+        diffBase = (await runGit(worktreePath, ["merge-base", repoHead, "HEAD"])).trim();
+      } catch {
+        diffBase = repoHead;
+      }
+    }
+    const diffStat = (await runGit(worktreePath, ["diff", "--stat", diffBase])).trimEnd();
+    return {
+      worktreePath,
+      branch,
+      gitStatus,
+      commitsAhead,
+      diffStat
+    };
+  }
+  /** Return true if the branch ref currently exists in `repoRoot`. */
+  async branchExists(repoRoot, branch) {
+    try {
+      await runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  /**
+   * Remove a task's Worktree and/or delete its branch without ever auto-merging.
+   */
+  async cleanupWorktree(repoRoot, worktreePath, branch, options) {
+    let worktreeRemoved = false;
+    let branchDeleted = false;
+    if (options.removeWorktree && fs3.existsSync(worktreePath)) {
+      const args = ["worktree", "remove"];
+      if (options.force) {
+        args.push("--force");
+      }
+      args.push(worktreePath);
+      try {
+        await runGit(repoRoot, args);
+        worktreeRemoved = true;
+      } catch (err) {
+        throw new Error(
+          `Failed to remove git worktree ${worktreePath}: ${formatGitError(err)}`
+        );
+      }
+    }
+    if (options.deleteBranch && await this.branchExists(repoRoot, branch)) {
+      const flag = options.force ? "-D" : "-d";
+      try {
+        await runGit(repoRoot, ["branch", flag, branch]);
+        branchDeleted = true;
+      } catch (err) {
+        throw new Error(
+          `Failed to delete branch ${branch} (never auto-merged; pass force: true to force-delete): ${formatGitError(err)}`
+        );
+      }
+    }
+    return { worktreeRemoved, branchDeleted };
   }
 };
 
@@ -22208,36 +22369,62 @@ function mergeSessionStats(existing, stats) {
 }
 var WorkerManager = class {
   store;
+  worktrees;
   workers = /* @__PURE__ */ new Map();
   constructor(store) {
     this.store = store ?? new StateStore();
+    this.worktrees = new WorktreeManager(this.store.worktreesDir);
     this.store.ensureWaiterStaged();
   }
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
   async dispatch(params) {
-    const cwd = path3.resolve(params.cwd ?? process.cwd());
-    if (!fs3.existsSync(cwd) || !fs3.statSync(cwd).isDirectory()) {
-      throw new Error(`Working directory does not exist or is not a directory: ${cwd}`);
+    const requestedCwd = path4.resolve(params.cwd ?? process.cwd());
+    if (!fs4.existsSync(requestedCwd) || !fs4.statSync(requestedCwd).isDirectory()) {
+      throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
     }
     const taskId = `task-${crypto2.randomBytes(4).toString("hex")}`;
+    let allocation = null;
+    if (params.worktree) {
+      allocation = await this.worktrees.createWorktree(requestedCwd, taskId);
+    }
+    const workerCwd = allocation ? allocation.worktreePath : requestedCwd;
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const client = PiRpcClient.spawn({
-      cwd,
-      name: params.name,
-      model: params.model,
-      provider: params.provider,
-      thinking: params.thinking,
-      tools: params.tools,
-      appendSystemPrompt: params.appendSystemPrompt,
-      ephemeral: params.ephemeral,
-      offline: params.offline
-    });
+    let client;
+    try {
+      client = PiRpcClient.spawn({
+        cwd: workerCwd,
+        name: params.name,
+        model: params.model,
+        provider: params.provider,
+        thinking: params.thinking,
+        tools: params.tools,
+        appendSystemPrompt: params.appendSystemPrompt,
+        ephemeral: params.ephemeral,
+        offline: params.offline
+      });
+    } catch (err) {
+      if (allocation) {
+        await this.worktrees.cleanupWorktree(allocation.repoRoot, allocation.worktreePath, allocation.branch, {
+          removeWorktree: true,
+          deleteBranch: true,
+          force: true
+        }).catch(() => {
+        });
+      }
+      throw err;
+    }
     const worker = {
       client,
       snapshot: {
         taskId,
         ...params.name ? { name: params.name } : {},
-        cwd,
+        cwd: workerCwd,
+        ...allocation ? {
+          workspaceCwd: requestedCwd,
+          repoRoot: allocation.repoRoot,
+          worktreePath: allocation.worktreePath,
+          branch: allocation.branch
+        } : {},
         status: "running",
         pid: client.pid,
         startedAt: now,
@@ -22277,10 +22464,14 @@ var WorkerManager = class {
       status: worker.snapshot.status,
       disposition,
       cwd: worker.snapshot.cwd,
+      ...worker.snapshot.workspaceCwd ? { workspaceCwd: worker.snapshot.workspaceCwd } : {},
+      ...worker.snapshot.repoRoot ? { repoRoot: worker.snapshot.repoRoot } : {},
+      ...worker.snapshot.worktreePath ? { worktreePath: worker.snapshot.worktreePath } : {},
+      ...worker.snapshot.branch ? { branch: worker.snapshot.branch } : {},
       pid: worker.snapshot.pid,
       startedAt: worker.snapshot.startedAt,
       updatedAt: worker.snapshot.updatedAt,
-      waitCommand: this.store.buildWaitCommand(cwd, [taskId])
+      waitCommand: this.store.buildWaitCommand(requestedCwd, [taskId])
     };
   }
   /**
@@ -22293,7 +22484,8 @@ var WorkerManager = class {
         `Cannot send message while task ${params.taskId} is awaiting extension UI input (needs_input); respond via pi_respond first.`
       );
     }
-    const waitCommand = this.store.buildWaitCommand(worker.snapshot.cwd, [params.taskId]);
+    const waitCwd = worker.snapshot.workspaceCwd ?? worker.snapshot.cwd;
+    const waitCommand = this.store.buildWaitCommand(waitCwd, [params.taskId]);
     if (!worker.settled && worker.snapshot.status === "running") {
       const mode = params.mode ?? "follow_up";
       const response = await worker.client.sendCommand({
@@ -22338,15 +22530,32 @@ var WorkerManager = class {
     };
   }
   /** Return single-task details or list tasks filtered by workspace `cwd`. */
-  status(params) {
+  async status(params) {
     if (params.taskId) {
       const task = this.store.readTask(params.taskId);
       if (!task) {
         throw new Error(`Unknown taskId: ${params.taskId}`);
       }
+      return this.enrichTaskStatus(task);
+    }
+    const tasks = this.store.listTasks(params.cwd);
+    return {
+      tasks: await Promise.all(tasks.map((task) => this.enrichTaskStatus(task)))
+    };
+  }
+  async enrichTaskStatus(task) {
+    if (!task.worktreePath || !task.branch || !task.repoRoot) {
       return task;
     }
-    return { tasks: this.store.listTasks(params.cwd) };
+    const summary = await this.worktrees.summarizeWorktree(
+      task.repoRoot,
+      task.worktreePath,
+      task.branch
+    );
+    return {
+      ...task,
+      ...summary
+    };
   }
   /** Deliver a response to a pending blocking extension UI dialog and resume `running`. */
   async respond(params) {
@@ -22379,9 +22588,10 @@ var WorkerManager = class {
     return {
       taskId: worker.snapshot.taskId,
       status: worker.snapshot.status,
-      waitCommand: this.store.buildWaitCommand(worker.snapshot.cwd, [
-        worker.snapshot.taskId
-      ])
+      waitCommand: this.store.buildWaitCommand(
+        worker.snapshot.workspaceCwd ?? worker.snapshot.cwd,
+        [worker.snapshot.taskId]
+      )
     };
   }
   /**
@@ -22437,7 +22647,8 @@ var WorkerManager = class {
     };
   }
   /**
-   * Gracefully shut down finished/idle Pi Workers via stdin EOF with SIGTERM/SIGKILL fallback.
+   * Gracefully shut down finished/idle Pi Workers via stdin EOF with SIGTERM/SIGKILL fallback,
+   * and optionally remove associated git Worktrees and branches without auto-merging.
    */
   async cleanup(params = {}) {
     if (params.taskId) {
@@ -22446,6 +22657,8 @@ var WorkerManager = class {
       if (!worker && !persisted) {
         throw new Error(`Unknown taskId: ${params.taskId}`);
       }
+      let snapshot;
+      let exited = true;
       if (worker) {
         const active = !worker.settled && !worker.client.hasExited();
         if (active && !params.force) {
@@ -22458,38 +22671,35 @@ var WorkerManager = class {
         }
         await worker.client.close();
         this.workers.delete(params.taskId);
-        return {
-          cleaned: [
-            {
-              taskId: params.taskId,
-              status: worker.snapshot.status,
-              pid: worker.snapshot.pid,
-              exited: worker.client.hasExited()
-            }
-          ],
-          skipped: []
-        };
+        snapshot = worker.snapshot;
+        exited = worker.client.hasExited();
+      } else {
+        snapshot = persisted;
       }
+      const worktreeResult = await this.cleanupTaskWorktree(snapshot, params);
       return {
         cleaned: [
           {
             taskId: params.taskId,
-            status: persisted.status,
-            pid: persisted.pid,
-            exited: true
+            status: snapshot.status,
+            pid: snapshot.pid,
+            exited,
+            ...worktreeResult ?? {}
           }
         ],
         skipped: []
       };
     }
-    this.store.listTasks(params.cwd);
-    const cwdFilter = params.cwd ? path3.resolve(params.cwd) : null;
+    const persistedTasks = this.store.listTasks(params.cwd);
+    const cwdFilter = params.cwd ? path4.resolve(params.cwd) : null;
     const toClose = [];
     const skipped = [];
+    const seenTaskIds = /* @__PURE__ */ new Set();
     for (const worker of this.workers.values()) {
-      if (cwdFilter && path3.resolve(worker.snapshot.cwd) !== cwdFilter) {
+      if (cwdFilter && !matchesTaskCwd(worker.snapshot, cwdFilter)) {
         continue;
       }
+      seenTaskIds.add(worker.snapshot.taskId);
       const active = !worker.settled && !worker.client.hasExited();
       if (active && !params.force) {
         skipped.push({
@@ -22504,19 +22714,72 @@ var WorkerManager = class {
       }
       toClose.push(worker);
     }
-    const cleaned = await Promise.all(
+    const cleaned = [];
+    await Promise.all(
       toClose.map(async (worker) => {
         await worker.client.close();
         this.workers.delete(worker.snapshot.taskId);
-        return {
-          taskId: worker.snapshot.taskId,
-          status: worker.snapshot.status,
-          pid: worker.snapshot.pid,
-          exited: worker.client.hasExited()
-        };
+        try {
+          const worktreeResult = await this.cleanupTaskWorktree(worker.snapshot, params);
+          cleaned.push({
+            taskId: worker.snapshot.taskId,
+            status: worker.snapshot.status,
+            pid: worker.snapshot.pid,
+            exited: worker.client.hasExited(),
+            ...worktreeResult ?? {}
+          });
+        } catch (err) {
+          skipped.push({
+            taskId: worker.snapshot.taskId,
+            status: worker.snapshot.status,
+            reason: err instanceof Error ? err.message : String(err)
+          });
+        }
       })
     );
+    if (params.removeWorktree || params.deleteBranch) {
+      for (const task of persistedTasks) {
+        if (seenTaskIds.has(task.taskId)) continue;
+        if (!task.repoRoot || !task.worktreePath || !task.branch) continue;
+        const hasArtifacts = fs4.existsSync(task.worktreePath) || await this.worktrees.branchExists(task.repoRoot, task.branch);
+        if (!hasArtifacts) continue;
+        try {
+          const worktreeResult = await this.cleanupTaskWorktree(task, params);
+          cleaned.push({
+            taskId: task.taskId,
+            status: task.status,
+            pid: task.pid,
+            exited: true,
+            ...worktreeResult ?? {}
+          });
+        } catch (err) {
+          skipped.push({
+            taskId: task.taskId,
+            status: task.status,
+            reason: err instanceof Error ? err.message : String(err)
+          });
+        }
+      }
+    }
     return { cleaned, skipped };
+  }
+  async cleanupTaskWorktree(snapshot, params) {
+    if (!snapshot.repoRoot || !snapshot.worktreePath || !snapshot.branch) {
+      return null;
+    }
+    if (!params.removeWorktree && !params.deleteBranch) {
+      return { worktreeRemoved: false, branchDeleted: false };
+    }
+    return this.worktrees.cleanupWorktree(
+      snapshot.repoRoot,
+      snapshot.worktreePath,
+      snapshot.branch,
+      {
+        removeWorktree: params.removeWorktree,
+        deleteBranch: params.deleteBranch,
+        force: params.force
+      }
+    );
   }
   /** Gracefully terminate all active Pi Worker subprocesses. */
   async shutdown() {
@@ -22856,7 +23119,10 @@ function createPiBridgeServer(manager = new WorkerManager()) {
         tools: external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.string().min(1))]).optional().describe("Optional Pi --tools allowlist or +name/-name modifiers."),
         appendSystemPrompt: external_exports.string().min(1).optional().describe("Optional text or path passed via --append-system-prompt."),
         ephemeral: external_exports.boolean().optional().describe("When true, pass --no-session so the session is not persisted."),
-        offline: external_exports.boolean().optional().describe("When true, pass --offline to disable network catalog refreshes.")
+        offline: external_exports.boolean().optional().describe("When true, pass --offline to disable network catalog refreshes."),
+        worktree: external_exports.boolean().optional().describe(
+          "When true, allocate an isolated git branch (pi-bridge/<taskId>) and Worktree under the runtime state directory for parallel Pi Workers."
+        )
       }
     },
     async (args) => {
@@ -22921,7 +23187,7 @@ function createPiBridgeServer(manager = new WorkerManager()) {
     },
     async (args) => {
       try {
-        const result = manager.status(args);
+        const result = await manager.status(args);
         return formatJsonResult(result);
       } catch (error2) {
         return formatErrorResult(error2);
@@ -22953,7 +23219,13 @@ function createPiBridgeServer(manager = new WorkerManager()) {
       inputSchema: {
         taskId: external_exports.string().min(1).optional().describe("Specific task ID to clean up. Omit to clean up completed/idle tasks."),
         cwd: external_exports.string().min(1).optional().describe("Workspace directory filter when cleaning up multiple tasks."),
-        force: external_exports.boolean().optional().describe("When true, also abort and terminate active running tasks.")
+        force: external_exports.boolean().optional().describe(
+          "When true, also abort/terminate active running tasks and force-remove dirty worktrees or unmerged branches."
+        ),
+        removeWorktree: external_exports.boolean().optional().describe("When true, remove the git Worktree directory for worktree-backed tasks."),
+        deleteBranch: external_exports.boolean().optional().describe(
+          "When true, delete the task branch (pi-bridge/<taskId>) without auto-merging (uses safe -d unless force is true)."
+        )
       }
     },
     async (args) => {

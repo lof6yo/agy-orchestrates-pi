@@ -16,11 +16,17 @@ import {
 } from "../rpc/rpc-types.ts";
 import {
   StateStore,
+  matchesTaskCwd,
   type PendingUiRequest,
   type TaskSnapshot,
   type TaskStats,
   type ToolActivity,
 } from "./state-store.ts";
+import {
+  WorktreeManager,
+  type WorktreeAllocation,
+  type WorktreeSummary,
+} from "./worktree-manager.ts";
 
 const MAX_RECENT_TOOLS = 20;
 
@@ -35,6 +41,7 @@ export interface DispatchParams {
   appendSystemPrompt?: string;
   ephemeral?: boolean;
   offline?: boolean;
+  worktree?: boolean;
 }
 
 export interface DispatchResult {
@@ -43,11 +50,17 @@ export interface DispatchResult {
   status: TaskSnapshot["status"];
   disposition: PromptDisposition;
   cwd: string;
+  workspaceCwd?: string;
+  repoRoot?: string;
+  worktreePath?: string;
+  branch?: string;
   pid: number | null;
   startedAt: string;
   updatedAt: string;
   waitCommand: string;
 }
+
+export type TaskStatusResult = TaskSnapshot & Partial<WorktreeSummary>;
 
 export interface RespondParams {
   taskId: string;
@@ -100,6 +113,8 @@ export interface CleanupParams {
   taskId?: string;
   cwd?: string;
   force?: boolean;
+  removeWorktree?: boolean;
+  deleteBranch?: boolean;
 }
 
 export interface CleanupResult {
@@ -108,6 +123,8 @@ export interface CleanupResult {
     status: TaskSnapshot["status"];
     pid: number | null;
     exited: boolean;
+    worktreeRemoved?: boolean;
+    branchDeleted?: boolean;
   }>;
   skipped: Array<{
     taskId: string;
@@ -195,41 +212,71 @@ function mergeSessionStats(
  */
 export class WorkerManager {
   readonly store: StateStore;
+  readonly worktrees: WorktreeManager;
   private readonly workers = new Map<string, ManagedWorker>();
 
   constructor(store?: StateStore) {
     this.store = store ?? new StateStore();
+    this.worktrees = new WorktreeManager(this.store.worktreesDir);
     this.store.ensureWaiterStaged();
   }
 
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
   async dispatch(params: DispatchParams): Promise<DispatchResult> {
-    const cwd = path.resolve(params.cwd ?? process.cwd());
-    if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
-      throw new Error(`Working directory does not exist or is not a directory: ${cwd}`);
+    const requestedCwd = path.resolve(params.cwd ?? process.cwd());
+    if (!fs.existsSync(requestedCwd) || !fs.statSync(requestedCwd).isDirectory()) {
+      throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
     }
 
     const taskId = `task-${crypto.randomBytes(4).toString("hex")}`;
+    let allocation: WorktreeAllocation | null = null;
+    if (params.worktree) {
+      allocation = await this.worktrees.createWorktree(requestedCwd, taskId);
+    }
+
+    const workerCwd = allocation ? allocation.worktreePath : requestedCwd;
     const now = new Date().toISOString();
 
-    const client = PiRpcClient.spawn({
-      cwd,
-      name: params.name,
-      model: params.model,
-      provider: params.provider,
-      thinking: params.thinking,
-      tools: params.tools,
-      appendSystemPrompt: params.appendSystemPrompt,
-      ephemeral: params.ephemeral,
-      offline: params.offline,
-    });
+    let client: PiRpcClient;
+    try {
+      client = PiRpcClient.spawn({
+        cwd: workerCwd,
+        name: params.name,
+        model: params.model,
+        provider: params.provider,
+        thinking: params.thinking,
+        tools: params.tools,
+        appendSystemPrompt: params.appendSystemPrompt,
+        ephemeral: params.ephemeral,
+        offline: params.offline,
+      });
+    } catch (err) {
+      if (allocation) {
+        await this.worktrees
+          .cleanupWorktree(allocation.repoRoot, allocation.worktreePath, allocation.branch, {
+            removeWorktree: true,
+            deleteBranch: true,
+            force: true,
+          })
+          .catch(() => {});
+      }
+      throw err;
+    }
 
     const worker: ManagedWorker = {
       client,
       snapshot: {
         taskId,
         ...(params.name ? { name: params.name } : {}),
-        cwd,
+        cwd: workerCwd,
+        ...(allocation
+          ? {
+              workspaceCwd: requestedCwd,
+              repoRoot: allocation.repoRoot,
+              worktreePath: allocation.worktreePath,
+              branch: allocation.branch,
+            }
+          : {}),
         status: "running",
         pid: client.pid,
         startedAt: now,
@@ -276,10 +323,14 @@ export class WorkerManager {
       status: worker.snapshot.status,
       disposition,
       cwd: worker.snapshot.cwd,
+      ...(worker.snapshot.workspaceCwd ? { workspaceCwd: worker.snapshot.workspaceCwd } : {}),
+      ...(worker.snapshot.repoRoot ? { repoRoot: worker.snapshot.repoRoot } : {}),
+      ...(worker.snapshot.worktreePath ? { worktreePath: worker.snapshot.worktreePath } : {}),
+      ...(worker.snapshot.branch ? { branch: worker.snapshot.branch } : {}),
       pid: worker.snapshot.pid,
       startedAt: worker.snapshot.startedAt,
       updatedAt: worker.snapshot.updatedAt,
-      waitCommand: this.store.buildWaitCommand(cwd, [taskId]),
+      waitCommand: this.store.buildWaitCommand(requestedCwd, [taskId]),
     };
   }
 
@@ -294,7 +345,8 @@ export class WorkerManager {
       );
     }
 
-    const waitCommand = this.store.buildWaitCommand(worker.snapshot.cwd, [params.taskId]);
+    const waitCwd = worker.snapshot.workspaceCwd ?? worker.snapshot.cwd;
+    const waitCommand = this.store.buildWaitCommand(waitCwd, [params.taskId]);
 
     if (!worker.settled && worker.snapshot.status === "running") {
       const mode: SendMode = params.mode ?? "follow_up";
@@ -349,15 +401,36 @@ export class WorkerManager {
   }
 
   /** Return single-task details or list tasks filtered by workspace `cwd`. */
-  status(params: { taskId?: string; cwd?: string }): TaskSnapshot | { tasks: TaskSnapshot[] } {
+  async status(params: {
+    taskId?: string;
+    cwd?: string;
+  }): Promise<TaskStatusResult | { tasks: TaskStatusResult[] }> {
     if (params.taskId) {
       const task = this.store.readTask(params.taskId);
       if (!task) {
         throw new Error(`Unknown taskId: ${params.taskId}`);
       }
+      return this.enrichTaskStatus(task);
+    }
+    const tasks = this.store.listTasks(params.cwd);
+    return {
+      tasks: await Promise.all(tasks.map((task) => this.enrichTaskStatus(task))),
+    };
+  }
+
+  private async enrichTaskStatus(task: TaskSnapshot): Promise<TaskStatusResult> {
+    if (!task.worktreePath || !task.branch || !task.repoRoot) {
       return task;
     }
-    return { tasks: this.store.listTasks(params.cwd) };
+    const summary = await this.worktrees.summarizeWorktree(
+      task.repoRoot,
+      task.worktreePath,
+      task.branch,
+    );
+    return {
+      ...task,
+      ...summary,
+    };
   }
 
   /** Deliver a response to a pending blocking extension UI dialog and resume `running`. */
@@ -396,9 +469,10 @@ export class WorkerManager {
     return {
       taskId: worker.snapshot.taskId,
       status: worker.snapshot.status,
-      waitCommand: this.store.buildWaitCommand(worker.snapshot.cwd, [
-        worker.snapshot.taskId,
-      ]),
+      waitCommand: this.store.buildWaitCommand(
+        worker.snapshot.workspaceCwd ?? worker.snapshot.cwd,
+        [worker.snapshot.taskId],
+      ),
     };
   }
 
@@ -460,7 +534,8 @@ export class WorkerManager {
   }
 
   /**
-   * Gracefully shut down finished/idle Pi Workers via stdin EOF with SIGTERM/SIGKILL fallback.
+   * Gracefully shut down finished/idle Pi Workers via stdin EOF with SIGTERM/SIGKILL fallback,
+   * and optionally remove associated git Worktrees and branches without auto-merging.
    */
   async cleanup(params: CleanupParams = {}): Promise<CleanupResult> {
     if (params.taskId) {
@@ -470,6 +545,8 @@ export class WorkerManager {
         throw new Error(`Unknown taskId: ${params.taskId}`);
       }
 
+      let snapshot: TaskSnapshot;
+      let exited = true;
       if (worker) {
         const active = !worker.settled && !worker.client.hasExited();
         if (active && !params.force) {
@@ -482,26 +559,21 @@ export class WorkerManager {
         }
         await worker.client.close();
         this.workers.delete(params.taskId);
-        return {
-          cleaned: [
-            {
-              taskId: params.taskId,
-              status: worker.snapshot.status,
-              pid: worker.snapshot.pid,
-              exited: worker.client.hasExited(),
-            },
-          ],
-          skipped: [],
-        };
+        snapshot = worker.snapshot;
+        exited = worker.client.hasExited();
+      } else {
+        snapshot = persisted!;
       }
 
+      const worktreeResult = await this.cleanupTaskWorktree(snapshot, params);
       return {
         cleaned: [
           {
             taskId: params.taskId,
-            status: persisted!.status,
-            pid: persisted!.pid,
-            exited: true,
+            status: snapshot.status,
+            pid: snapshot.pid,
+            exited,
+            ...(worktreeResult ?? {}),
           },
         ],
         skipped: [],
@@ -509,16 +581,18 @@ export class WorkerManager {
     }
 
     // Reconcile any stale persisted PIDs matching the workspace filter.
-    this.store.listTasks(params.cwd);
+    const persistedTasks = this.store.listTasks(params.cwd);
 
     const cwdFilter = params.cwd ? path.resolve(params.cwd) : null;
     const toClose: ManagedWorker[] = [];
     const skipped: CleanupResult["skipped"] = [];
+    const seenTaskIds = new Set<string>();
 
     for (const worker of this.workers.values()) {
-      if (cwdFilter && path.resolve(worker.snapshot.cwd) !== cwdFilter) {
+      if (cwdFilter && !matchesTaskCwd(worker.snapshot, cwdFilter)) {
         continue;
       }
+      seenTaskIds.add(worker.snapshot.taskId);
       const active = !worker.settled && !worker.client.hasExited();
       if (active && !params.force) {
         skipped.push({
@@ -534,20 +608,82 @@ export class WorkerManager {
       toClose.push(worker);
     }
 
-    const cleaned = await Promise.all(
+    const cleaned: CleanupResult["cleaned"] = [];
+
+    await Promise.all(
       toClose.map(async (worker) => {
         await worker.client.close();
         this.workers.delete(worker.snapshot.taskId);
-        return {
-          taskId: worker.snapshot.taskId,
-          status: worker.snapshot.status,
-          pid: worker.snapshot.pid,
-          exited: worker.client.hasExited(),
-        };
+        try {
+          const worktreeResult = await this.cleanupTaskWorktree(worker.snapshot, params);
+          cleaned.push({
+            taskId: worker.snapshot.taskId,
+            status: worker.snapshot.status,
+            pid: worker.snapshot.pid,
+            exited: worker.client.hasExited(),
+            ...(worktreeResult ?? {}),
+          });
+        } catch (err) {
+          skipped.push({
+            taskId: worker.snapshot.taskId,
+            status: worker.snapshot.status,
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        }
       }),
     );
 
+    if (params.removeWorktree || params.deleteBranch) {
+      for (const task of persistedTasks) {
+        if (seenTaskIds.has(task.taskId)) continue;
+        if (!task.repoRoot || !task.worktreePath || !task.branch) continue;
+        const hasArtifacts =
+          fs.existsSync(task.worktreePath) ||
+          (await this.worktrees.branchExists(task.repoRoot, task.branch));
+        if (!hasArtifacts) continue;
+
+        try {
+          const worktreeResult = await this.cleanupTaskWorktree(task, params);
+          cleaned.push({
+            taskId: task.taskId,
+            status: task.status,
+            pid: task.pid,
+            exited: true,
+            ...(worktreeResult ?? {}),
+          });
+        } catch (err) {
+          skipped.push({
+            taskId: task.taskId,
+            status: task.status,
+            reason: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    }
+
     return { cleaned, skipped };
+  }
+
+  private async cleanupTaskWorktree(
+    snapshot: TaskSnapshot,
+    params: CleanupParams,
+  ): Promise<{ worktreeRemoved: boolean; branchDeleted: boolean } | null> {
+    if (!snapshot.repoRoot || !snapshot.worktreePath || !snapshot.branch) {
+      return null;
+    }
+    if (!params.removeWorktree && !params.deleteBranch) {
+      return { worktreeRemoved: false, branchDeleted: false };
+    }
+    return this.worktrees.cleanupWorktree(
+      snapshot.repoRoot,
+      snapshot.worktreePath,
+      snapshot.branch,
+      {
+        removeWorktree: params.removeWorktree,
+        deleteBranch: params.deleteBranch,
+        force: params.force,
+      },
+    );
   }
 
   /** Gracefully terminate all active Pi Worker subprocesses. */

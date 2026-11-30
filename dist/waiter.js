@@ -9,6 +9,13 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+function matchesTaskCwd(snapshot, cwdFilter) {
+  const normalizedFilter = path.resolve(cwdFilter);
+  const candidates = [snapshot.cwd, snapshot.workspaceCwd, snapshot.repoRoot];
+  return candidates.some(
+    (candidate) => typeof candidate === "string" && candidate.length > 0 && path.resolve(candidate) === normalizedFilter
+  );
+}
 function resolveStateDir(overrideDir) {
   const configured = overrideDir?.trim() || process.env.PI_BRIDGE_STATE_DIR?.trim();
   if (configured) {
@@ -50,10 +57,12 @@ var StateStore = class {
   stateDir;
   tasksDir;
   logsDir;
+  worktreesDir;
   constructor(stateDir) {
     this.stateDir = resolveStateDir(stateDir);
     this.tasksDir = path.join(this.stateDir, "tasks");
     this.logsDir = path.join(this.stateDir, "logs");
+    this.worktreesDir = path.join(this.stateDir, "worktrees");
     fs.mkdirSync(this.tasksDir, { recursive: true, mode: 448 });
     fs.mkdirSync(this.logsDir, { recursive: true, mode: 448 });
   }
@@ -131,7 +140,7 @@ var StateStore = class {
       try {
         const raw = fs.readFileSync(filePath, "utf8");
         const snapshot = this.reconcileStalePid(JSON.parse(raw));
-        if (normalizedFilter && path.resolve(snapshot.cwd) !== normalizedFilter) {
+        if (normalizedFilter && !matchesTaskCwd(snapshot, normalizedFilter)) {
           continue;
         }
         tasks.push(snapshot);
