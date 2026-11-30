@@ -40,6 +40,10 @@ export interface TaskSnapshot {
   taskId: string;
   name?: string;
   cwd: string;
+  workspaceCwd?: string;
+  repoRoot?: string;
+  worktreePath?: string;
+  branch?: string;
   status: TaskStatus;
   pid: number | null;
   startedAt: string;
@@ -49,6 +53,15 @@ export interface TaskSnapshot {
   lastAssistantText: string | null;
   error: string | null;
   stats: TaskStats | null;
+}
+
+/** Return true when `snapshot` belongs to `cwdFilter` (matching worker cwd, workspaceCwd, or repoRoot). */
+export function matchesTaskCwd(snapshot: TaskSnapshot, cwdFilter: string): boolean {
+  const normalizedFilter = path.resolve(cwdFilter);
+  const candidates = [snapshot.cwd, snapshot.workspaceCwd, snapshot.repoRoot];
+  return candidates.some(
+    (candidate) => typeof candidate === "string" && candidate.length > 0 && path.resolve(candidate) === normalizedFilter,
+  );
 }
 
 /** Resolve the shared runtime state directory (`PI_BRIDGE_STATE_DIR` or `/tmp/pi-bridge-<uid>`). */
@@ -102,11 +115,13 @@ export class StateStore {
   readonly stateDir: string;
   readonly tasksDir: string;
   readonly logsDir: string;
+  readonly worktreesDir: string;
 
   constructor(stateDir?: string) {
     this.stateDir = resolveStateDir(stateDir);
     this.tasksDir = path.join(this.stateDir, "tasks");
     this.logsDir = path.join(this.stateDir, "logs");
+    this.worktreesDir = path.join(this.stateDir, "worktrees");
     fs.mkdirSync(this.tasksDir, { recursive: true, mode: 0o700 });
     fs.mkdirSync(this.logsDir, { recursive: true, mode: 0o700 });
   }
@@ -197,7 +212,7 @@ export class StateStore {
       try {
         const raw = fs.readFileSync(filePath, "utf8");
         const snapshot = this.reconcileStalePid(JSON.parse(raw) as TaskSnapshot);
-        if (normalizedFilter && path.resolve(snapshot.cwd) !== normalizedFilter) {
+        if (normalizedFilter && !matchesTaskCwd(snapshot, normalizedFilter)) {
           continue;
         }
         tasks.push(snapshot);
