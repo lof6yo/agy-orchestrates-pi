@@ -2,16 +2,20 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { PiRpcClient, type PiExitInfo } from "../rpc/pi-rpc-client.ts";
-import type {
-  AgentMessageLike,
-  PromptDisposition,
-  RpcEvent,
-  RpcSessionStats,
-  RpcUsage,
-  ThinkingLevel,
+import {
+  isBlockingUiMethod,
+  type AgentMessageLike,
+  type PromptDisposition,
+  type RpcEvent,
+  type RpcExtensionUIRequest,
+  type RpcExtensionUIResponse,
+  type RpcSessionStats,
+  type RpcUsage,
+  type ThinkingLevel,
 } from "../rpc/rpc-types.ts";
 import {
   StateStore,
+  type PendingUiRequest,
   type TaskSnapshot,
   type TaskStats,
   type ToolActivity,
@@ -41,6 +45,20 @@ export interface DispatchResult {
   pid: number | null;
   startedAt: string;
   updatedAt: string;
+  waitCommand: string;
+}
+
+export interface RespondParams {
+  taskId: string;
+  requestId?: string;
+  value?: string;
+  confirmed?: boolean;
+  cancelled?: boolean;
+}
+
+export interface RespondResult {
+  taskId: string;
+  status: TaskSnapshot["status"];
   waitCommand: string;
 }
 
@@ -162,6 +180,7 @@ export class WorkerManager {
         startedAt: now,
         updatedAt: now,
         seq: 0,
+        pendingUiRequest: null,
         recentTools: [],
         lastAssistantText: null,
         error: null,
@@ -177,6 +196,10 @@ export class WorkerManager {
 
     client.on("event", (event: RpcEvent) => {
       this.handleWorkerEvent(worker, event);
+    });
+
+    client.on("ui_request", (request: RpcExtensionUIRequest) => {
+      this.handleWorkerUiRequest(worker, request);
     });
 
     client.on("exit", (exitInfo: PiExitInfo) => {
@@ -243,6 +266,48 @@ export class WorkerManager {
       return task;
     }
     return { tasks: this.store.listTasks(params.cwd) };
+  }
+
+  /** Deliver a response to a pending blocking extension UI dialog and resume `running`. */
+  async respond(params: RespondParams): Promise<RespondResult> {
+    const worker = this.workers.get(params.taskId);
+    if (!worker) {
+      const stored = this.store.readTask(params.taskId);
+      if (!stored) {
+        throw new Error(`Unknown taskId: ${params.taskId}`);
+      }
+      throw new Error(
+        `Task ${params.taskId} is not an active worker (status: ${stored.status})`,
+      );
+    }
+
+    const pending = worker.snapshot.pendingUiRequest;
+    if (worker.snapshot.status !== "needs_input" || !pending) {
+      throw new Error(
+        `Task ${params.taskId} is not awaiting input (status: ${worker.snapshot.status})`,
+      );
+    }
+
+    if (params.requestId !== undefined && params.requestId !== pending.requestId) {
+      throw new Error(
+        `Request ID mismatch for task ${params.taskId}: expected '${pending.requestId}', got '${params.requestId}'`,
+      );
+    }
+
+    const uiResponse = this.buildUiResponse(pending, params);
+    await worker.client.sendExtensionUiResponse(uiResponse);
+
+    worker.snapshot.pendingUiRequest = null;
+    worker.snapshot.status = "running";
+    this.persist(worker);
+
+    return {
+      taskId: worker.snapshot.taskId,
+      status: worker.snapshot.status,
+      waitCommand: this.store.buildWaitCommand(worker.snapshot.cwd, [
+        worker.snapshot.taskId,
+      ]),
+    };
   }
 
   /** Gracefully terminate all active Pi Worker subprocesses. */
@@ -364,6 +429,7 @@ export class WorkerManager {
       case "agent_settled": {
         const settledEvent = event as Extract<RpcEvent, { type: "agent_settled" }>;
         worker.settled = true;
+        worker.snapshot.pendingUiRequest = null;
         if (settledEvent.aborted) {
           worker.snapshot.status = "aborted";
         } else if (worker.lastAssistantError) {
@@ -382,11 +448,80 @@ export class WorkerManager {
     }
   }
 
+  private handleWorkerUiRequest(
+    worker: ManagedWorker,
+    request: RpcExtensionUIRequest,
+  ): void {
+    if (worker.settled || !isBlockingUiMethod(request.method)) {
+      // Fire-and-forget methods (notify, setStatus, setWidget, setTitle, set_editor_text)
+      // never block execution or transition to needs_input.
+      return;
+    }
+
+    const pending: PendingUiRequest = {
+      requestId: request.id,
+      method: request.method,
+      ...(typeof request.title === "string" ? { title: request.title } : {}),
+      ...(typeof request.message === "string" ? { message: request.message } : {}),
+      ...(Array.isArray(request.options)
+        ? { options: request.options.map((o) => String(o)) }
+        : {}),
+      ...(typeof request.placeholder === "string"
+        ? { placeholder: request.placeholder }
+        : {}),
+      ...(typeof request.prefill === "string" ? { prefill: request.prefill } : {}),
+      ...(typeof request.timeout === "number" ? { timeout: request.timeout } : {}),
+      requestedAt: new Date().toISOString(),
+    };
+
+    worker.snapshot.pendingUiRequest = pending;
+    worker.snapshot.status = "needs_input";
+    this.persist(worker);
+  }
+
+  private buildUiResponse(
+    pending: PendingUiRequest,
+    params: RespondParams,
+  ): RpcExtensionUIResponse {
+    if (params.cancelled === true) {
+      return {
+        type: "extension_ui_response",
+        id: pending.requestId,
+        cancelled: true,
+      };
+    }
+
+    if (pending.method === "confirm") {
+      if (typeof params.confirmed !== "boolean") {
+        throw new Error(
+          `Pending 'confirm' dialog (${pending.requestId}) requires 'confirmed' boolean or 'cancelled: true'`,
+        );
+      }
+      return {
+        type: "extension_ui_response",
+        id: pending.requestId,
+        confirmed: params.confirmed,
+      };
+    }
+
+    if (typeof params.value !== "string") {
+      throw new Error(
+        `Pending '${pending.method}' dialog (${pending.requestId}) requires 'value' string or 'cancelled: true'`,
+      );
+    }
+    return {
+      type: "extension_ui_response",
+      id: pending.requestId,
+      value: params.value,
+    };
+  }
+
   private handleWorkerExit(worker: ManagedWorker, exitInfo: PiExitInfo): void {
     if (worker.settled) {
       return;
     }
     worker.settled = true;
+    worker.snapshot.pendingUiRequest = null;
     worker.snapshot.status = "failed";
     const exitDetail = exitInfo.signal
       ? `signal ${exitInfo.signal}`

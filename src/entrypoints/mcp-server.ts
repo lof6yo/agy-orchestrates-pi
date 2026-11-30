@@ -83,6 +83,42 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
   );
 
   server.registerTool(
+    "pi_respond",
+    {
+      description:
+        "Respond to a pending blocking extension UI dialog (select, confirm, input, editor) for a Pi Worker in needs_input state, resuming execution and returning a fresh waitCommand.",
+      inputSchema: {
+        taskId: z.string().min(1).describe("Task ID awaiting input."),
+        requestId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional pending extension UI request ID to verify against."),
+        value: z
+          .string()
+          .optional()
+          .describe("Text or option value for select, input, or editor dialogs."),
+        confirmed: z
+          .boolean()
+          .optional()
+          .describe("Boolean decision for confirm dialogs."),
+        cancelled: z
+          .boolean()
+          .optional()
+          .describe("When true, cancel/dismiss the pending dialog."),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await manager.respond(args);
+        return formatJsonResult(result);
+      } catch (error) {
+        return formatErrorResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
     "pi_status",
     {
       description:

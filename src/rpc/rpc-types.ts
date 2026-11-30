@@ -201,12 +201,55 @@ export type RpcEvent =
   | { type: "extension_error"; extensionPath?: string; event?: string; error?: string }
   | { type: string; [key: string]: unknown };
 
+export type BlockingUiMethod = "select" | "confirm" | "input" | "editor";
+
+export const BLOCKING_UI_METHODS: ReadonlySet<string> = new Set<BlockingUiMethod>([
+  "select",
+  "confirm",
+  "input",
+  "editor",
+]);
+
+export function isBlockingUiMethod(method: string): method is BlockingUiMethod {
+  return BLOCKING_UI_METHODS.has(method);
+}
+
 export type RpcExtensionUIRequest = {
   type: "extension_ui_request";
   id: string;
   method: string;
+  title?: string;
+  message?: string;
+  options?: string[];
+  placeholder?: string;
+  prefill?: string;
+  timeout?: number;
+  notifyType?: "info" | "warning" | "error";
+  statusKey?: string;
+  statusText?: string;
+  widgetKey?: string;
+  widgetLines?: string[];
+  widgetPlacement?: "aboveEditor" | "belowEditor";
+  text?: string;
   [key: string]: unknown;
 };
+
+export type RpcExtensionUIResponse =
+  | {
+      type: "extension_ui_response";
+      id: string;
+      value: string;
+    }
+  | {
+      type: "extension_ui_response";
+      id: string;
+      confirmed: boolean;
+    }
+  | {
+      type: "extension_ui_response";
+      id: string;
+      cancelled: true;
+    };
 
 export type RpcRecord = RpcResponse | RpcExtensionUIRequest | RpcEvent;
 
