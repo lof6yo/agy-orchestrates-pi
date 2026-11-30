@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 export type TaskStatus =
   | "running"
@@ -60,6 +61,29 @@ export function resolveStateDir(overrideDir?: string): string {
   return path.join(os.tmpdir(), `pi-bridge-${uid}`);
 }
 
+/** Quote an argument safely for POSIX double-quoted shell invocation. */
+export function quoteShellArg(value: string): string {
+  const escaped = value.replace(/(["\\$`])/g, "\\$1");
+  return `"${escaped}"`;
+}
+
+function locateWaiterBundle(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.resolve(here, "waiter.js"),
+    path.resolve(here, "../dist/waiter.js"),
+    path.resolve(here, "../../dist/waiter.js"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    `Bundled waiter script not found (run npm run build). Checked: ${candidates.join(", ")}`,
+  );
+}
+
 /** Check whether a process ID currently exists in the OS process table. */
 export function isPidAlive(pid: number): boolean {
   try {
@@ -82,6 +106,44 @@ export class StateStore {
     this.stateDir = resolveStateDir(stateDir);
     this.tasksDir = path.join(this.stateDir, "tasks");
     fs.mkdirSync(this.tasksDir, { recursive: true, mode: 0o700 });
+  }
+
+  /** Return the path where the sandbox-safe waiter CLI is staged. */
+  waiterPath(): string {
+    return path.join(this.stateDir, "bin", "wait.mjs");
+  }
+
+  /** Stage the zero-dependency waiter bundle atomically into `<stateDir>/bin/wait.mjs`. */
+  ensureWaiterStaged(): string {
+    const binDir = path.join(this.stateDir, "bin");
+    fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
+
+    const sourceBuf = fs.readFileSync(locateWaiterBundle());
+    const destPath = this.waiterPath();
+
+    try {
+      if (fs.existsSync(destPath) && fs.readFileSync(destPath).equals(sourceBuf)) {
+        return destPath;
+      }
+    } catch {
+      // Rewrite if existing file cannot be read
+    }
+
+    const suffix = crypto.randomBytes(6).toString("hex");
+    const tmpPath = `${destPath}.${process.pid}.${suffix}.tmp`;
+    fs.writeFileSync(tmpPath, sourceBuf, { mode: 0o755 });
+    fs.renameSync(tmpPath, destPath);
+    return destPath;
+  }
+
+  /** Build the ready-to-run `run_command` waiter invocation string. */
+  buildWaitCommand(cwd: string, taskIds?: string[]): string {
+    const waiter = this.ensureWaiterStaged();
+    const parts = ["node", quoteShellArg(waiter), "--cwd", quoteShellArg(path.resolve(cwd))];
+    if (taskIds && taskIds.length > 0) {
+      parts.push("--task", quoteShellArg(taskIds.join(",")));
+    }
+    return parts.join(" ");
   }
 
   /** Persist a task snapshot atomically via temp-file + rename. */

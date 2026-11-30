@@ -21886,6 +21886,7 @@ import fs2 from "node:fs";
 import os2 from "node:os";
 import path2 from "node:path";
 import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
 function resolveStateDir(overrideDir) {
   const configured = overrideDir?.trim() || process.env.PI_BRIDGE_STATE_DIR?.trim();
   if (configured) {
@@ -21893,6 +21894,26 @@ function resolveStateDir(overrideDir) {
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : "user";
   return path2.join(os2.tmpdir(), `pi-bridge-${uid}`);
+}
+function quoteShellArg(value) {
+  const escaped = value.replace(/(["\\$`])/g, "\\$1");
+  return `"${escaped}"`;
+}
+function locateWaiterBundle() {
+  const here = path2.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path2.resolve(here, "waiter.js"),
+    path2.resolve(here, "../dist/waiter.js"),
+    path2.resolve(here, "../../dist/waiter.js")
+  ];
+  for (const candidate of candidates) {
+    if (fs2.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    `Bundled waiter script not found (run npm run build). Checked: ${candidates.join(", ")}`
+  );
 }
 function isPidAlive(pid) {
   try {
@@ -21910,6 +21931,37 @@ var StateStore = class {
     this.stateDir = resolveStateDir(stateDir);
     this.tasksDir = path2.join(this.stateDir, "tasks");
     fs2.mkdirSync(this.tasksDir, { recursive: true, mode: 448 });
+  }
+  /** Return the path where the sandbox-safe waiter CLI is staged. */
+  waiterPath() {
+    return path2.join(this.stateDir, "bin", "wait.mjs");
+  }
+  /** Stage the zero-dependency waiter bundle atomically into `<stateDir>/bin/wait.mjs`. */
+  ensureWaiterStaged() {
+    const binDir = path2.join(this.stateDir, "bin");
+    fs2.mkdirSync(binDir, { recursive: true, mode: 448 });
+    const sourceBuf = fs2.readFileSync(locateWaiterBundle());
+    const destPath = this.waiterPath();
+    try {
+      if (fs2.existsSync(destPath) && fs2.readFileSync(destPath).equals(sourceBuf)) {
+        return destPath;
+      }
+    } catch {
+    }
+    const suffix = crypto.randomBytes(6).toString("hex");
+    const tmpPath = `${destPath}.${process.pid}.${suffix}.tmp`;
+    fs2.writeFileSync(tmpPath, sourceBuf, { mode: 493 });
+    fs2.renameSync(tmpPath, destPath);
+    return destPath;
+  }
+  /** Build the ready-to-run `run_command` waiter invocation string. */
+  buildWaitCommand(cwd, taskIds) {
+    const waiter = this.ensureWaiterStaged();
+    const parts = ["node", quoteShellArg(waiter), "--cwd", quoteShellArg(path2.resolve(cwd))];
+    if (taskIds && taskIds.length > 0) {
+      parts.push("--task", quoteShellArg(taskIds.join(",")));
+    }
+    return parts.join(" ");
   }
   /** Persist a task snapshot atomically via temp-file + rename. */
   writeTask(snapshot) {
@@ -22034,6 +22086,7 @@ var WorkerManager = class {
   workers = /* @__PURE__ */ new Map();
   constructor(store) {
     this.store = store ?? new StateStore();
+    this.store.ensureWaiterStaged();
   }
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
   async dispatch(params) {
@@ -22123,7 +22176,8 @@ var WorkerManager = class {
       cwd: worker.snapshot.cwd,
       pid: worker.snapshot.pid,
       startedAt: worker.snapshot.startedAt,
-      updatedAt: worker.snapshot.updatedAt
+      updatedAt: worker.snapshot.updatedAt,
+      waitCommand: this.store.buildWaitCommand(cwd, [taskId])
     };
   }
   /** Return single-task details or list tasks filtered by workspace `cwd`. */
@@ -22334,7 +22388,7 @@ function createPiBridgeServer(manager = new WorkerManager()) {
   server.registerTool(
     "pi_dispatch",
     {
-      description: "Dispatch an asynchronous coding Delegation Task to a headless Pi Worker and return immediately with its taskId and initial status.",
+      description: "Dispatch an asynchronous coding Delegation Task to a headless Pi Worker and return immediately with its taskId, initial status, and sandbox-safe waitCommand.",
       inputSchema: {
         prompt: external_exports.string().min(1).describe("Coding task instructions for the Pi Worker."),
         cwd: external_exports.string().min(1).optional().describe("Working directory for the Pi Worker (defaults to current working directory)."),
