@@ -35,15 +35,10 @@ function createFakePi(dir: string, scriptBody: string): string {
 
 async function startMcpHarness(
   fakePiScript: string,
-  options: { useDistBundle?: boolean; preStageWaiter?: boolean } = {},
+  options: { useDistBundle?: boolean } = {},
 ): Promise<TestContext> {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-test-"));
   const stateDir = path.join(tempDir, "state");
-  if (options.preStageWaiter) {
-    const binDir = path.join(stateDir, "bin");
-    fs.mkdirSync(binDir, { recursive: true });
-    fs.writeFileSync(path.join(binDir, "wait.mjs"), "// staged waiter\n", { mode: 0o755 });
-  }
   const fakePiPath = createFakePi(tempDir, fakePiScript);
 
   const serverEntry = path.resolve(
@@ -134,9 +129,7 @@ describe("MCP pi_send, pi_abort, and pi_cleanup", () => {
           }
         }
       });
-    `,
-      { preStageWaiter: true },
-    );
+    `);
 
     const dispatchRes = await ctx.client.callTool({
       name: "pi_dispatch",

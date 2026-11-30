@@ -42,7 +42,7 @@ export interface DispatchResult {
   pid: number | null;
   startedAt: string;
   updatedAt: string;
-  waitCommand?: string;
+  waitCommand: string;
 }
 
 export type SendMode = "follow_up" | "steer";
@@ -61,7 +61,7 @@ export interface SendResult {
   cwd: string;
   pid: number | null;
   updatedAt: string;
-  waitCommand?: string;
+  waitCommand: string;
 }
 
 export interface AbortParams {
@@ -181,6 +181,7 @@ export class WorkerManager {
 
   constructor(store?: StateStore) {
     this.store = store ?? new StateStore();
+    this.store.ensureWaiterStaged();
   }
 
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
@@ -245,7 +246,6 @@ export class WorkerManager {
     const disposition = await this.sendPromptCommand(worker, params.prompt, {
       closeOnError: true,
     });
-    const waitCommand = this.buildWaitCommand(worker.snapshot.cwd, taskId);
 
     return {
       taskId,
@@ -256,7 +256,7 @@ export class WorkerManager {
       pid: worker.snapshot.pid,
       startedAt: worker.snapshot.startedAt,
       updatedAt: worker.snapshot.updatedAt,
-      ...(waitCommand ? { waitCommand } : {}),
+      waitCommand: this.store.buildWaitCommand(cwd, [taskId]),
     };
   }
 
@@ -271,7 +271,7 @@ export class WorkerManager {
       );
     }
 
-    const waitCommand = this.buildWaitCommand(worker.snapshot.cwd, params.taskId);
+    const waitCommand = this.store.buildWaitCommand(worker.snapshot.cwd, [params.taskId]);
 
     if (!worker.settled && worker.snapshot.status === "running") {
       const mode: SendMode = params.mode ?? "follow_up";
@@ -292,7 +292,7 @@ export class WorkerManager {
           cwd: worker.snapshot.cwd,
           pid: worker.snapshot.pid,
           updatedAt: worker.snapshot.updatedAt,
-          ...(waitCommand ? { waitCommand } : {}),
+          waitCommand,
         };
       }
 
@@ -321,7 +321,7 @@ export class WorkerManager {
       cwd: worker.snapshot.cwd,
       pid: worker.snapshot.pid,
       updatedAt: worker.snapshot.updatedAt,
-      ...(waitCommand ? { waitCommand } : {}),
+      waitCommand,
     };
   }
 
@@ -759,14 +759,6 @@ export class WorkerManager {
       );
     }
     return worker;
-  }
-
-  private buildWaitCommand(cwd: string, taskId: string): string | undefined {
-    const waitScript = path.join(this.store.stateDir, "bin", "wait.mjs");
-    if (!fs.existsSync(waitScript)) {
-      return undefined;
-    }
-    return `node ${JSON.stringify(waitScript)} --cwd ${JSON.stringify(cwd)} --task ${JSON.stringify(taskId)}`;
   }
 
   private persist(worker: ManagedWorker): void {

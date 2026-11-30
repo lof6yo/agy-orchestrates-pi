@@ -41,7 +41,7 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
     "pi_dispatch",
     {
       description:
-        "Dispatch an asynchronous coding Delegation Task to a headless Pi Worker and return immediately with its taskId and initial status.",
+        "Dispatch an asynchronous coding Delegation Task to a headless Pi Worker and return immediately with its taskId, initial status, and sandbox-safe waitCommand.",
       inputSchema: {
         prompt: z.string().min(1).describe("Coding task instructions for the Pi Worker."),
         cwd: z
