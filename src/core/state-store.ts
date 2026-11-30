@@ -36,6 +36,18 @@ export interface TaskStats {
   cost?: number;
 }
 
+export interface PendingUiRequest {
+  requestId: string;
+  method: "select" | "confirm" | "input" | "editor";
+  title?: string;
+  message?: string;
+  options?: string[];
+  placeholder?: string;
+  prefill?: string;
+  timeout?: number;
+  requestedAt: string;
+}
+
 export interface TaskSnapshot {
   taskId: string;
   name?: string;
@@ -45,6 +57,7 @@ export interface TaskSnapshot {
   startedAt: string;
   updatedAt: string;
   seq: number;
+  pendingUiRequest?: PendingUiRequest | null;
   recentTools: ToolActivity[];
   lastAssistantText: string | null;
   error: string | null;
@@ -222,6 +235,7 @@ export class StateStore {
       const reconciled: TaskSnapshot = {
         ...snapshot,
         status: "failed",
+        pendingUiRequest: null,
         updatedAt: now,
         seq: snapshot.seq + 1,
         error:

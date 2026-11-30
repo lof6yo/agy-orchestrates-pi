@@ -21632,6 +21632,15 @@ var JsonlDecoder = class {
 };
 
 // src/rpc/rpc-types.ts
+var BLOCKING_UI_METHODS = /* @__PURE__ */ new Set([
+  "select",
+  "confirm",
+  "input",
+  "editor"
+]);
+function isBlockingUiMethod(method) {
+  return BLOCKING_UI_METHODS.has(method);
+}
 function isRpcResponse(record2) {
   return typeof record2 === "object" && record2 !== null && record2.type === "response";
 }
@@ -21852,6 +21861,23 @@ var PiRpcClient = class _PiRpcClient extends EventEmitter {
             entry.reject(new Error(`Failed writing RPC command '${command.type}': ${err.message}`));
           }
         }
+      });
+    });
+  }
+  /** Write an extension UI response on worker stdin without awaiting an RPC command reply. */
+  async sendExtensionUiResponse(response) {
+    if (this.exited || this.closed) {
+      throw new Error("Cannot send extension UI response: pi process is not running");
+    }
+    const line = `${JSON.stringify(response)}
+`;
+    await new Promise((resolve, reject) => {
+      this.child.stdin.write(line, "utf8", (err) => {
+        if (err) {
+          reject(new Error(`Failed writing extension UI response: ${err.message}`));
+          return;
+        }
+        resolve();
       });
     });
   }
@@ -22101,6 +22127,7 @@ var StateStore = class {
       const reconciled = {
         ...snapshot,
         status: "failed",
+        pendingUiRequest: null,
         updatedAt: now,
         seq: snapshot.seq + 1,
         error: snapshot.error ?? (bufferedStderr ? `${baseError}: ${bufferedStderr}` : baseError)
@@ -22216,6 +22243,7 @@ var WorkerManager = class {
         startedAt: now,
         updatedAt: now,
         seq: 0,
+        pendingUiRequest: null,
         recentTools: [],
         lastAssistantText: null,
         error: null,
@@ -22230,6 +22258,9 @@ var WorkerManager = class {
     this.persist(worker);
     client.on("event", (event) => {
       this.handleWorkerEvent(worker, event);
+    });
+    client.on("ui_request", (request) => {
+      this.handleWorkerUiRequest(worker, request);
     });
     client.on("stderr", () => {
       this.store.writeStderr(taskId, client.getStderr());
@@ -22316,6 +22347,42 @@ var WorkerManager = class {
       return task;
     }
     return { tasks: this.store.listTasks(params.cwd) };
+  }
+  /** Deliver a response to a pending blocking extension UI dialog and resume `running`. */
+  async respond(params) {
+    const worker = this.workers.get(params.taskId);
+    if (!worker) {
+      const stored = this.store.readTask(params.taskId);
+      if (!stored) {
+        throw new Error(`Unknown taskId: ${params.taskId}`);
+      }
+      throw new Error(
+        `Task ${params.taskId} is not an active worker (status: ${stored.status})`
+      );
+    }
+    const pending = worker.snapshot.pendingUiRequest;
+    if (worker.snapshot.status !== "needs_input" || !pending) {
+      throw new Error(
+        `Task ${params.taskId} is not awaiting input (status: ${worker.snapshot.status})`
+      );
+    }
+    if (params.requestId !== void 0 && params.requestId !== pending.requestId) {
+      throw new Error(
+        `Request ID mismatch for task ${params.taskId}: expected '${pending.requestId}', got '${params.requestId}'`
+      );
+    }
+    const uiResponse = this.buildUiResponse(pending, params);
+    await worker.client.sendExtensionUiResponse(uiResponse);
+    worker.snapshot.pendingUiRequest = null;
+    worker.snapshot.status = "running";
+    this.persist(worker);
+    return {
+      taskId: worker.snapshot.taskId,
+      status: worker.snapshot.status,
+      waitCommand: this.store.buildWaitCommand(worker.snapshot.cwd, [
+        worker.snapshot.taskId
+      ])
+    };
   }
   /**
    * Abort an active Delegation Task, optionally terminating the underlying Pi Worker subprocess.
@@ -22575,6 +22642,56 @@ var WorkerManager = class {
         break;
     }
   }
+  handleWorkerUiRequest(worker, request) {
+    if (worker.settled || !isBlockingUiMethod(request.method)) {
+      return;
+    }
+    const pending = {
+      requestId: request.id,
+      method: request.method,
+      ...typeof request.title === "string" ? { title: request.title } : {},
+      ...typeof request.message === "string" ? { message: request.message } : {},
+      ...Array.isArray(request.options) ? { options: request.options.map((o) => String(o)) } : {},
+      ...typeof request.placeholder === "string" ? { placeholder: request.placeholder } : {},
+      ...typeof request.prefill === "string" ? { prefill: request.prefill } : {},
+      ...typeof request.timeout === "number" ? { timeout: request.timeout } : {},
+      requestedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    worker.snapshot.pendingUiRequest = pending;
+    worker.snapshot.status = "needs_input";
+    this.persist(worker);
+  }
+  buildUiResponse(pending, params) {
+    if (params.cancelled === true) {
+      return {
+        type: "extension_ui_response",
+        id: pending.requestId,
+        cancelled: true
+      };
+    }
+    if (pending.method === "confirm") {
+      if (typeof params.confirmed !== "boolean") {
+        throw new Error(
+          `Pending 'confirm' dialog (${pending.requestId}) requires 'confirmed' boolean or 'cancelled: true'`
+        );
+      }
+      return {
+        type: "extension_ui_response",
+        id: pending.requestId,
+        confirmed: params.confirmed
+      };
+    }
+    if (typeof params.value !== "string") {
+      throw new Error(
+        `Pending '${pending.method}' dialog (${pending.requestId}) requires 'value' string or 'cancelled: true'`
+      );
+    }
+    return {
+      type: "extension_ui_response",
+      id: pending.requestId,
+      value: params.value
+    };
+  }
   handleWorkerExit(worker, exitInfo) {
     if (worker.settled) {
       return;
@@ -22646,6 +22763,7 @@ var WorkerManager = class {
   }
   markSettled(worker, status, error2) {
     worker.settled = true;
+    worker.snapshot.pendingUiRequest = null;
     worker.snapshot.status = status;
     worker.snapshot.error = error2;
     this.persist(worker);
@@ -22765,6 +22883,27 @@ function createPiBridgeServer(manager = new WorkerManager()) {
     async (args) => {
       try {
         const result = await manager.send(args);
+        return formatJsonResult(result);
+      } catch (error2) {
+        return formatErrorResult(error2);
+      }
+    }
+  );
+  server.registerTool(
+    "pi_respond",
+    {
+      description: "Respond to a pending blocking extension UI dialog (select, confirm, input, editor) for a Pi Worker in needs_input state, resuming execution and returning a fresh waitCommand.",
+      inputSchema: {
+        taskId: external_exports.string().min(1).describe("Task ID awaiting input."),
+        requestId: external_exports.string().min(1).optional().describe("Optional pending extension UI request ID to verify against."),
+        value: external_exports.string().optional().describe("Text or option value for select, input, or editor dialogs."),
+        confirmed: external_exports.boolean().optional().describe("Boolean decision for confirm dialogs."),
+        cancelled: external_exports.boolean().optional().describe("When true, cancel/dismiss the pending dialog.")
+      }
+    },
+    async (args) => {
+      try {
+        const result = await manager.respond(args);
         return formatJsonResult(result);
       } catch (error2) {
         return formatErrorResult(error2);
