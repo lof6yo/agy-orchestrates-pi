@@ -10,6 +10,7 @@ import {
   type RpcCommand,
   type RpcEvent,
   type RpcExtensionUIRequest,
+  type RpcExtensionUIResponse,
   type RpcResponse,
   type ThinkingLevel,
 } from "./rpc-types.ts";
@@ -294,6 +295,24 @@ export class PiRpcClient extends EventEmitter {
             entry.reject(new Error(`Failed writing RPC command '${command.type}': ${err.message}`));
           }
         }
+      });
+    });
+  }
+
+  /** Write an extension UI response on worker stdin without awaiting an RPC command reply. */
+  async sendExtensionUiResponse(response: RpcExtensionUIResponse): Promise<void> {
+    if (this.exited || this.closed) {
+      throw new Error("Cannot send extension UI response: pi process is not running");
+    }
+
+    const line = `${JSON.stringify(response)}\n`;
+    await new Promise<void>((resolve, reject) => {
+      this.child.stdin.write(line, "utf8", (err) => {
+        if (err) {
+          reject(new Error(`Failed writing extension UI response: ${err.message}`));
+          return;
+        }
+        resolve();
       });
     });
   }

@@ -158,6 +158,7 @@ var StateStore = class {
       const reconciled = {
         ...snapshot,
         status: "failed",
+        pendingUiRequest: null,
         updatedAt: now,
         seq: snapshot.seq + 1,
         error: snapshot.error ?? (bufferedStderr ? `${baseError}: ${bufferedStderr}` : baseError)
