@@ -83,6 +83,32 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
   );
 
   server.registerTool(
+    "pi_send",
+    {
+      description:
+        "Send a follow-up prompt or mid-run steering/follow-up message to an existing Pi Worker.",
+      inputSchema: {
+        taskId: z.string().min(1).describe("Target Delegation Task ID."),
+        message: z.string().min(1).describe("Follow-up or steering message to deliver."),
+        mode: z
+          .enum(["follow_up", "steer"])
+          .optional()
+          .describe(
+            "Mid-run delivery mode when worker is actively streaming (defaults to follow_up). Automatically sends prompt when worker is idle/settled/aborted.",
+          ),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await manager.send(args);
+        return formatJsonResult(result);
+      } catch (error) {
+        return formatErrorResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
     "pi_respond",
     {
       description:
@@ -139,6 +165,61 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
     async (args) => {
       try {
         const result = manager.status(args);
+        return formatJsonResult(result);
+      } catch (error) {
+        return formatErrorResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "pi_abort",
+    {
+      description:
+        "Abort an in-flight Delegation Task while keeping the Pi Worker alive by default, or terminate the subprocess when terminate is true.",
+      inputSchema: {
+        taskId: z.string().min(1).describe("Target Delegation Task ID to abort."),
+        terminate: z
+          .boolean()
+          .optional()
+          .describe("When true, forcefully close/terminate the Pi Worker subprocess."),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await manager.abort(args);
+        return formatJsonResult(result);
+      } catch (error) {
+        return formatErrorResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "pi_cleanup",
+    {
+      description:
+        "Gracefully shut down finished or idle Pi Workers via stdin EOF (with SIGTERM/SIGKILL fallback), filtered by taskId or workspace cwd.",
+      inputSchema: {
+        taskId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Specific task ID to clean up. Omit to clean up completed/idle tasks."),
+        cwd: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Workspace directory filter when cleaning up multiple tasks."),
+        force: z
+          .boolean()
+          .optional()
+          .describe("When true, also abort and terminate active running tasks."),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await manager.cleanup(args);
         return formatJsonResult(result);
       } catch (error) {
         return formatErrorResult(error);

@@ -136,7 +136,9 @@ export class PiRpcClient extends EventEmitter {
   private nextRequestId = 1;
   private closed = false;
   private exited = false;
+  private finalized = false;
   private exitInfo: PiExitInfo | null = null;
+  private closePromise: Promise<void> | null = null;
 
   private constructor(child: ChildProcessWithoutNullStreams) {
     super();
@@ -146,21 +148,76 @@ export class PiRpcClient extends EventEmitter {
       this.appendStderr(`[malformed jsonl] ${line}\n`);
     });
 
+    child.stdin.on("error", () => {
+      // Handled via write callbacks and child exit/error events.
+    });
+
+    let stdoutEnded = false;
+    let stderrEnded = false;
+    let childExited = false;
+    let exitCode: number | null = null;
+    let exitSignal: NodeJS.Signals | null = null;
+    let drainTimer: NodeJS.Timeout | null = null;
+
+    const finalizeExit = () => {
+      if (this.finalized) return;
+      this.finalized = true;
+      if (drainTimer) {
+        clearTimeout(drainTimer);
+        drainTimer = null;
+      }
+      for (const record of this.decoder.flush()) {
+        this.handleRecord(record);
+      }
+      this.exited = true;
+      this.exitInfo = {
+        code: exitCode,
+        signal: exitSignal,
+        stderr: this.getStderr(),
+      };
+      const detail = exitSignal
+        ? `signal ${exitSignal}`
+        : `code ${exitCode ?? "unknown"}`;
+      const stderrSnippet = this.exitInfo.stderr.trim();
+      const errMsg = stderrSnippet
+        ? `pi exited with ${detail}: ${stderrSnippet}`
+        : `pi exited with ${detail}`;
+      this.failAllPending(new Error(errMsg));
+      this.emit("exit", this.exitInfo);
+    };
+
     child.stdout.on("data", (chunk: Buffer) => {
       for (const record of this.decoder.push(chunk)) {
         this.handleRecord(record);
       }
     });
 
+    child.stdout.once("end", () => {
+      stdoutEnded = true;
+      if (childExited && stderrEnded) {
+        finalizeExit();
+      }
+    });
+
     child.stderr.on("data", (chunk: Buffer) => {
-      this.appendStderr(chunk.toString("utf8"));
+      const text = chunk.toString("utf8");
+      this.appendStderr(text);
+      this.emit("stderr", text);
+    });
+
+    child.stderr.once("end", () => {
+      stderrEnded = true;
+      if (childExited && stdoutEnded) {
+        finalizeExit();
+      }
     });
 
     child.on("error", (err) => {
       const message = `Failed to spawn pi process: ${err.message}`;
       this.appendStderr(`${message}\n`);
       this.failAllPending(new Error(message));
-      if (!this.exited) {
+      if (!this.finalized) {
+        this.finalized = true;
         this.exited = true;
         this.exitInfo = { code: null, signal: null, stderr: this.getStderr() };
         this.emit("exit", this.exitInfo);
@@ -168,18 +225,25 @@ export class PiRpcClient extends EventEmitter {
     });
 
     child.on("exit", (code, signal) => {
-      for (const record of this.decoder.flush()) {
-        this.handleRecord(record);
-      }
+      childExited = true;
+      exitCode = code;
+      exitSignal = signal;
       this.exited = true;
-      this.exitInfo = { code, signal, stderr: this.getStderr() };
-      const detail = signal ? `signal ${signal}` : `code ${code ?? "unknown"}`;
-      const stderrSnippet = this.exitInfo.stderr.trim();
-      const errMsg = stderrSnippet
-        ? `pi exited with ${detail}: ${stderrSnippet}`
-        : `pi exited with ${detail}`;
-      this.failAllPending(new Error(errMsg));
-      this.emit("exit", this.exitInfo);
+      if (stdoutEnded && stderrEnded) {
+        finalizeExit();
+      } else {
+        drainTimer = setTimeout(finalizeExit, 50);
+        drainTimer.unref();
+      }
+    });
+
+    child.on("close", (code, signal) => {
+      if (!childExited) {
+        exitCode = code;
+        exitSignal = signal;
+        this.exited = true;
+      }
+      finalizeExit();
     });
   }
 
@@ -263,22 +327,39 @@ export class PiRpcClient extends EventEmitter {
     return this.exited;
   }
 
+  /** Return exit diagnostics if the subprocess has exited. */
+  getExitInfo(): PiExitInfo | null {
+    return this.exitInfo;
+  }
+
   /** Gracefully shut down the subprocess via stdin EOF, then SIGTERM/SIGKILL fallback. */
   async close(graceMs: number = 2_000): Promise<void> {
-    if (this.exited) {
+    if (this.finalized) {
       return;
+    }
+    if (this.closePromise) {
+      return this.closePromise;
     }
     this.closed = true;
 
-    await new Promise<void>((resolve) => {
+    this.closePromise = new Promise<void>((resolve) => {
       let settled = false;
+      let postKillTimer: NodeJS.Timeout | null = null;
       const finish = () => {
         if (settled) return;
         settled = true;
         clearTimeout(termTimer);
         clearTimeout(killTimer);
+        if (postKillTimer) {
+          clearTimeout(postKillTimer);
+        }
         resolve();
       };
+
+      if (this.finalized) {
+        finish();
+        return;
+      }
 
       this.once("exit", finish);
 
@@ -292,8 +373,11 @@ export class PiRpcClient extends EventEmitter {
       const killTimer = setTimeout(() => {
         if (!this.exited) {
           this.child.kill("SIGKILL");
+          postKillTimer = setTimeout(finish, 500);
+          postKillTimer.unref();
+        } else {
+          finish();
         }
-        finish();
       }, graceMs);
       killTimer.unref();
 
@@ -303,6 +387,8 @@ export class PiRpcClient extends EventEmitter {
         this.child.kill("SIGTERM");
       }
     });
+
+    return this.closePromise;
   }
 
   private handleRecord(record: unknown): void {

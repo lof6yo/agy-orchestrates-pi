@@ -114,11 +114,14 @@ export function isPidAlive(pid: number): boolean {
 export class StateStore {
   readonly stateDir: string;
   readonly tasksDir: string;
+  readonly logsDir: string;
 
   constructor(stateDir?: string) {
     this.stateDir = resolveStateDir(stateDir);
     this.tasksDir = path.join(this.stateDir, "tasks");
+    this.logsDir = path.join(this.stateDir, "logs");
     fs.mkdirSync(this.tasksDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(this.logsDir, { recursive: true, mode: 0o700 });
   }
 
   /** Return the path where the sandbox-safe waiter CLI is staged. */
@@ -161,16 +164,24 @@ export class StateStore {
 
   /** Persist a task snapshot atomically via temp-file + rename. */
   writeTask(snapshot: TaskSnapshot): TaskSnapshot {
-    fs.mkdirSync(this.tasksDir, { recursive: true, mode: 0o700 });
-    const finalPath = this.taskFilePath(snapshot.taskId);
-    const suffix = crypto.randomBytes(6).toString("hex");
-    const tmpPath = `${finalPath}.${process.pid}.${suffix}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(snapshot, null, 2), {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    fs.renameSync(tmpPath, finalPath);
+    this.writeAtomic(this.taskFilePath(snapshot.taskId), JSON.stringify(snapshot, null, 2));
     return snapshot;
+  }
+
+  /** Persist buffered stderr diagnostics for stale-PID recovery. */
+  writeStderr(taskId: string, stderr: string): void {
+    if (!stderr) return;
+    this.writeAtomic(this.stderrFilePath(taskId), stderr);
+  }
+
+  /** Read persisted stderr diagnostics for a task, or empty string if absent. */
+  readStderr(taskId: string): string {
+    const filePath = this.stderrFilePath(taskId);
+    try {
+      return fs.readFileSync(filePath, "utf8");
+    } catch {
+      return "";
+    }
   }
 
   /** Read a single task snapshot by ID, reconciling dead worker PIDs to `failed`. */
@@ -219,6 +230,8 @@ export class StateStore {
       !isPidAlive(snapshot.pid)
     ) {
       const now = new Date().toISOString();
+      const bufferedStderr = this.readStderr(snapshot.taskId).trim();
+      const baseError = `Pi Worker process (PID ${snapshot.pid}) is no longer running`;
       const reconciled: TaskSnapshot = {
         ...snapshot,
         status: "failed",
@@ -227,14 +240,29 @@ export class StateStore {
         seq: snapshot.seq + 1,
         error:
           snapshot.error ??
-          `Pi Worker process (PID ${snapshot.pid}) is no longer running`,
+          (bufferedStderr ? `${baseError}: ${bufferedStderr}` : baseError),
       };
       return this.writeTask(reconciled);
     }
     return snapshot;
   }
 
+  private writeAtomic(finalPath: string, content: string): void {
+    fs.mkdirSync(path.dirname(finalPath), { recursive: true, mode: 0o700 });
+    const suffix = crypto.randomBytes(6).toString("hex");
+    const tmpPath = `${finalPath}.${process.pid}.${suffix}.tmp`;
+    fs.writeFileSync(tmpPath, content, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    fs.renameSync(tmpPath, finalPath);
+  }
+
   private taskFilePath(taskId: string): string {
     return path.join(this.tasksDir, `${taskId}.json`);
+  }
+
+  private stderrFilePath(taskId: string): string {
+    return path.join(this.logsDir, `${taskId}.stderr`);
   }
 }
