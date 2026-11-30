@@ -1,0 +1,89 @@
+---
+name: pi-orchestrator
+description: >-
+  Runbook for orchestrating headless Pi Workers via pi-bridge MCP tools.
+  Use when delegating coding, debugging, refactoring, or test-fix loops,
+  steering active Pi Workers, answering needs_input dialogs, or reviewing
+  and cleaning up parallel git Worktrees.
+---
+
+# Pi Orchestrator Runbook
+
+Use this workflow whenever coordinating **Pi Workers** through `pi-bridge`.
+
+## 1. Writing High-Signal Delegation Briefs
+
+Before calling `pi_dispatch`, gather relevant context in `agy` so the **Pi Worker** starts with concrete facts rather than broad guesswork:
+
+- **Goal & scope**: State the exact behavior change or bug fix expected.
+- **File paths & symbols**: Name the files, modules, and tests to inspect or modify.
+- **Constraints**: Mention coding conventions, invariants, or boundaries not to cross.
+- **Verification**: Specify the exact test or build command the worker should run before finishing.
+- **Working directory**: Always pass `cwd` pointing at the target repository or directory.
+
+Example `pi_dispatch` call:
+
+```json
+{
+  "name": "implement-auth-middleware",
+  "cwd": "/path/to/repo",
+  "prompt": "Implement JWT middleware in src/auth.ts and integration tests in tests/auth.test.ts. Run npm test and fix any failures."
+}
+```
+
+## 2. Reactive Wakeup Pattern
+
+1. `pi_dispatch` returns `{ taskId, status, disposition, waitCommand, ... }`.
+   - If `disposition === "handled"`, the command settled immediately and no wait is required.
+2. Otherwise, launch the returned `waitCommand` via `run_command` with `WaitMsBeforeAsync: 500`, then **call no more tools** so the **Orchestrator** sleeps until the waiter finishes and triggers a reactive **Wakeup**.
+3. If multiple **Delegation Tasks** were fanned out concurrently, pass comma-separated IDs to the waiter (`--task id1,id2`) or `--cwd "<workspace>"` to wake as soon as any matching task completes, fails, or enters `needs_input`.
+4. Never loop on `pi_status` to check progress.
+
+## 3. Stateful Follow-Ups and Mid-Run Steering (`pi_send`)
+
+By default (`ephemeral` omitted or `false`), **Pi Workers** remain alive across turns and retain full session context:
+
+- **Post-review follow-up**: After reviewing changes, call `pi_send({ taskId, message })`. When the worker is idle, completed, or aborted, `pi_send` automatically delivers a new `prompt`.
+- **Mid-run steering**: While a worker is actively running, call `pi_send({ taskId, message, mode: "steer" })` to course-correct immediately, or `mode: "follow_up"` (default) to queue after the current run.
+- Always sleep on the `waitCommand` returned by `pi_send`.
+
+## 4. Handling `needs_input` Dialogs (`pi_respond`)
+
+When a Pi extension emits a blocking dialog (`select`, `confirm`, `input`, or `editor`), the **Delegation Task** transitions to `needs_input` and triggers **Wakeup**:
+
+1. Read `pendingUiRequest` from the waiter JSON output or `pi_status({ taskId })`.
+2. Call `pi_respond`:
+   - `select` / `input` / `editor`: pass `{ taskId, requestId, value: "..." }`
+   - `confirm`: pass `{ taskId, requestId, confirmed: true | false }`
+   - Dismiss/cancel any dialog: pass `{ taskId, requestId, cancelled: true }`
+3. Run the fresh `waitCommand` returned by `pi_respond` with `WaitMsBeforeAsync: 500`.
+
+Fire-and-forget UI events (`notify`, status, widgets, title, editor text) do not pause execution.
+
+## 5. Parallel Git Worktrees (`worktree: true`)
+
+For concurrent coding tasks in the same git repository:
+
+1. Dispatch each task with `worktree: true`. `pi-bridge` allocates branch `pi-bridge/<taskId>` and an isolated **Worktree** outside the main working tree.
+2. Wait for tasks to settle, then inspect each task via `pi_status({ taskId })` to review `worktreePath`, `branch`, `gitStatus`, `commitsAhead`, and `diffStat`.
+3. Inspect the actual diff (`git -C <repoRoot> diff <base>..<branch>`) and run verification in `agy`.
+4. Merge approved branches intentionally in `agy` (never expect auto-merge).
+5. Clean up workers and worktrees with `pi_cleanup`:
+   - Safe cleanup: `pi_cleanup({ taskId, removeWorktree: true, deleteBranch: true })`
+   - Discard unmerged/dirty changes: add `force: true`.
+
+## 6. Per-Task Overrides, Abort, and Cleanup
+
+- **Overrides on `pi_dispatch`**:
+  - `model`: Pi `--model` pattern override
+  - `provider`: Pi `--provider` override
+  - `thinking`: `"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`
+  - `tools`: allowlist or `+name` / `-name` modifiers
+  - `appendSystemPrompt`: extra instructions or prompt file path
+  - `ephemeral: true`: pass `--no-session` for one-off tasks
+  - `offline: true`: pass `--offline`
+- **Abort (`pi_abort`)**:
+  - `pi_abort({ taskId })` aborts the active run while keeping the **Pi Worker** session alive for `pi_send`.
+  - `pi_abort({ taskId, terminate: true })` closes/terminates the subprocess.
+- **Cleanup (`pi_cleanup`)**:
+  - Call `pi_cleanup({ cwd })` or `pi_cleanup({ taskId })` to gracefully shut down finished/idle workers via stdin EOF (with `SIGTERM`/`SIGKILL` escalation if needed).

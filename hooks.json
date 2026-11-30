@@ -1,0 +1,26 @@
+{
+  "pi-bridge-active-worker-guard": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./dist/stop-hook.js",
+        "timeout": 10
+      }
+    ]
+  },
+  "pi-bridge-direct-edit-guardrail": {
+    "enabled": false,
+    "PreToolUse": [
+      {
+        "matcher": "edit_file|write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/pre-tool-guardrail.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
