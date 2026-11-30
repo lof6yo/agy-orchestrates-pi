@@ -398,6 +398,103 @@ describe("Sandbox-safe waiter staging and waitCommand", () => {
       [dispatched.taskId],
     );
   });
+
+  it("does not reconcile or mutate a running snapshot whose PID is invisible in a sandboxed PID namespace", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-ns-test-"));
+    cleanups.push(async () => {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    const stateDir = path.join(tempDir, "state");
+    const tasksDir = path.join(stateDir, "tasks");
+    const wsDir = path.join(tempDir, "ws");
+    fs.mkdirSync(tasksDir, { recursive: true });
+    fs.mkdirSync(wsDir, { recursive: true });
+
+    const taskId = "task-nonlocal-pid";
+    const taskFile = path.join(tasksDir, `${taskId}.json`);
+    const snapshot = {
+      taskId,
+      cwd: wsDir,
+      status: "running",
+      pid: 99999998,
+      startedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      seq: 1,
+      pendingUiRequest: null,
+      recentTools: [],
+      lastAssistantText: null,
+      error: null,
+      stats: null,
+    };
+    fs.writeFileSync(taskFile, JSON.stringify(snapshot, null, 2));
+
+    // Timeout check: waiter must NOT mark non-local PID as failed
+    const timeoutRun = spawnSync(
+      process.execPath,
+      [path.resolve("dist/waiter.js"), "--state-dir", stateDir, "--cwd", wsDir, "--task", taskId, "--timeout", "0.15"],
+      { encoding: "utf8", timeout: 3000 },
+    );
+    assert.equal(timeoutRun.status, 0, timeoutRun.stderr);
+    const timeoutJson = JSON.parse(timeoutRun.stdout) as {
+      status: string;
+      tasks: Array<{ taskId: string; status: string }>;
+    };
+    assert.equal(timeoutJson.status, "timeout");
+    assert.equal(timeoutJson.tasks[0]?.status, "running");
+
+    const onDiskAfterTimeout = JSON.parse(fs.readFileSync(taskFile, "utf8")) as {
+      status: string;
+      seq: number;
+    };
+    assert.equal(onDiskAfterTimeout.status, "running");
+    assert.equal(onDiskAfterTimeout.seq, 1);
+
+    // Waiter keeps waiting until external writer transitions snapshot to completed
+    const waitPromise = new Promise<{ code: number | null; stdout: string; stderr: string }>(
+      (resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [path.resolve("dist/waiter.js"), "--state-dir", stateDir, "--cwd", wsDir, "--task", taskId, "--timeout", "3"],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (d) => (stdout += d.toString("utf8")));
+        child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      },
+    );
+
+    setTimeout(() => {
+      fs.writeFileSync(
+        taskFile,
+        JSON.stringify(
+          {
+            ...snapshot,
+            status: "completed",
+            seq: 2,
+            updatedAt: new Date().toISOString(),
+            lastAssistantText: "Completed on host",
+          },
+          null,
+          2,
+        ),
+      );
+    }, 150);
+
+    const waitRes = await waitPromise;
+    assert.equal(waitRes.code, 0, waitRes.stderr);
+    const waitJson = JSON.parse(waitRes.stdout) as {
+      status: string;
+      triggered: Array<{ taskId: string; status: string; lastAssistantText: string | null }>;
+    };
+    assert.equal(waitJson.status, "settled");
+    assert.equal(waitJson.triggered[0]?.taskId, taskId);
+    assert.equal(waitJson.triggered[0]?.status, "completed");
+    assert.equal(waitJson.triggered[0]?.lastAssistantText, "Completed on host");
+  });
 });
 
 describe("Stop hook safety net", () => {
@@ -641,5 +738,45 @@ describe("Stop hook safety net", () => {
     assert.equal(inputDecision.decision, "continue");
     assert.ok(inputDecision.reason?.includes(needsInputId));
     assert.ok(inputDecision.reason?.includes("pi_respond"));
+
+    // Stop hook must NOT reconcile or mutate a running snapshot whose PID is non-local
+    const nonLocalId = "task-nonlocal-stop";
+    const nonLocalFile = path.join(ctx.stateDir, "tasks", `${nonLocalId}.json`);
+    fs.writeFileSync(
+      nonLocalFile,
+      JSON.stringify({
+        taskId: nonLocalId,
+        cwd: wsA,
+        status: "running",
+        pid: 99999998,
+        startedAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        seq: 1,
+        recentTools: [],
+        lastAssistantText: null,
+        error: null,
+        stats: null,
+      }),
+    );
+
+    const nonLocalDecision = runStopHook(
+      {
+        cwd: wsA,
+        workspacePaths: [wsA],
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        continuationActive: false,
+      },
+      ctx.stateDir,
+    ) as { decision?: string; reason?: string };
+    assert.equal(nonLocalDecision.decision, "continue");
+    assert.ok(nonLocalDecision.reason?.includes(nonLocalId));
+
+    const persistedNonLocal = JSON.parse(fs.readFileSync(nonLocalFile, "utf8")) as {
+      status: string;
+      seq: number;
+    };
+    assert.equal(persistedNonLocal.status, "running");
+    assert.equal(persistedNonLocal.seq, 1);
   });
 });

@@ -3,6 +3,12 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { isSameOrSubpath } from "./paths.ts";
+
+export interface ReadTaskOptions {
+  /** Whether to reconcile dead local PIDs to `failed` on read (defaults to `true`). */
+  reconcile?: boolean;
+}
 
 export type TaskStatus =
   | "running"
@@ -68,12 +74,15 @@ export interface TaskSnapshot {
   stats: TaskStats | null;
 }
 
-/** Return true when `snapshot` belongs to `cwdFilter` (matching worker cwd, workspaceCwd, or repoRoot). */
+/** Return true when `snapshot` belongs to `cwdFilter` (matching worker cwd, workspaceCwd, or repoRoot, including subdirectories). */
 export function matchesTaskCwd(snapshot: TaskSnapshot, cwdFilter: string): boolean {
   const normalizedFilter = path.resolve(cwdFilter);
   const candidates = [snapshot.cwd, snapshot.workspaceCwd, snapshot.repoRoot];
   return candidates.some(
-    (candidate) => typeof candidate === "string" && candidate.length > 0 && path.resolve(candidate) === normalizedFilter,
+    (candidate) =>
+      typeof candidate === "string" &&
+      candidate.length > 0 &&
+      isSameOrSubpath(candidate, normalizedFilter),
   );
 }
 
@@ -146,9 +155,6 @@ export class StateStore {
 
   /** Stage the zero-dependency waiter bundle atomically into `<stateDir>/bin/wait.mjs`. */
   ensureWaiterStaged(): string {
-    const binDir = path.join(this.stateDir, "bin");
-    fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
-
     const sourceBuf = fs.readFileSync(locateWaiterBundle());
     const destPath = this.waiterPath();
 
@@ -160,10 +166,7 @@ export class StateStore {
       // Rewrite if existing file cannot be read
     }
 
-    const suffix = crypto.randomBytes(6).toString("hex");
-    const tmpPath = `${destPath}.${process.pid}.${suffix}.tmp`;
-    fs.writeFileSync(tmpPath, sourceBuf, { mode: 0o755 });
-    fs.renameSync(tmpPath, destPath);
+    this.writeAtomic(destPath, sourceBuf, 0o755);
     return destPath;
   }
 
@@ -199,22 +202,24 @@ export class StateStore {
     }
   }
 
-  /** Read a single task snapshot by ID, reconciling dead worker PIDs to `failed`. */
-  readTask(taskId: string): TaskSnapshot | null {
+  /** Read a single task snapshot by ID, optionally reconciling dead worker PIDs to `failed`. */
+  readTask(taskId: string, options?: ReadTaskOptions): TaskSnapshot | null {
     const filePath = this.taskFilePath(taskId);
     if (!fs.existsSync(filePath)) {
       return null;
     }
     const raw = fs.readFileSync(filePath, "utf8");
     const snapshot = JSON.parse(raw) as TaskSnapshot;
-    return this.reconcileStalePid(snapshot);
+    const reconcile = options?.reconcile ?? true;
+    return reconcile ? this.reconcileStalePid(snapshot) : snapshot;
   }
 
   /** List all persisted task snapshots, optionally filtered by workspace `cwd`. */
-  listTasks(cwdFilter?: string): TaskSnapshot[] {
+  listTasks(cwdFilter?: string, options?: ReadTaskOptions): TaskSnapshot[] {
     if (!fs.existsSync(this.tasksDir)) {
       return [];
     }
+    const reconcile = options?.reconcile ?? true;
     const normalizedFilter = cwdFilter ? path.resolve(cwdFilter) : null;
     const entries = fs.readdirSync(this.tasksDir);
     const tasks: TaskSnapshot[] = [];
@@ -224,7 +229,8 @@ export class StateStore {
       const filePath = path.join(this.tasksDir, entry);
       try {
         const raw = fs.readFileSync(filePath, "utf8");
-        const snapshot = this.reconcileStalePid(JSON.parse(raw) as TaskSnapshot);
+        const parsed = JSON.parse(raw) as TaskSnapshot;
+        const snapshot = reconcile ? this.reconcileStalePid(parsed) : parsed;
         if (normalizedFilter && !matchesTaskCwd(snapshot, normalizedFilter)) {
           continue;
         }
@@ -262,13 +268,17 @@ export class StateStore {
     return snapshot;
   }
 
-  private writeAtomic(finalPath: string, content: string): void {
+  private writeAtomic(
+    finalPath: string,
+    content: string | Buffer,
+    mode = 0o600,
+  ): void {
     fs.mkdirSync(path.dirname(finalPath), { recursive: true, mode: 0o700 });
     const suffix = crypto.randomBytes(6).toString("hex");
     const tmpPath = `${finalPath}.${process.pid}.${suffix}.tmp`;
     fs.writeFileSync(tmpPath, content, {
-      encoding: "utf8",
-      mode: 0o600,
+      ...(typeof content === "string" ? { encoding: "utf8" as const } : {}),
+      mode,
     });
     fs.renameSync(tmpPath, finalPath);
   }

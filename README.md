@@ -42,7 +42,7 @@ agy plugin validate --strict .
 
 ### Exposed MCP Tools
 
-- `pi_dispatch` — Start an asynchronous **Delegation Task** (with optional `worktree: true`, `model`, `provider`, `thinking`, `tools`, `appendSystemPrompt`, `ephemeral`, `offline`)
+- `pi_dispatch` — Start an asynchronous **Delegation Task** (with optional `worktree: true`, `model`, `provider`, `thinking`, `tools`, `appendSystemPrompt`, `ephemeral`)
 - `pi_send` — Send a follow-up prompt or mid-run `steer` / `follow_up` message in the same Pi session
 - `pi_respond` — Answer or cancel a blocking `extension_ui_request` (`select`, `confirm`, `input`, `editor`) when status is `needs_input`
 - `pi_status` — Inspect a single task (including git worktree diff stats) or list tasks filtered by workspace `cwd`
@@ -74,4 +74,4 @@ npm run validate
 - **`pi` executable not found**: Ensure `pi` (`v1.7.0+`) is on `PATH` or `~/.local/bin/pi`, or set `PI_BIN=/absolute/path/to/pi` in the `env` block of `mcp_config.json`.
 - **Waiter cannot see tasks inside `run_command` sandbox**: Leave `PI_BRIDGE_STATE_DIR` at its default (`/tmp/pi-bridge-<uid>`) or point it to a path readable inside the `run_command` sandbox.
 - **Orphaned or crashed worker tasks**: Call `pi_status` to trigger stale-PID reconciliation (dead worker PIDs are marked `failed` with buffered stderr diagnostics) and run `pi_cleanup` to clean up finished entries.
-- **Offline live-binary smoke test skipped**: `tests/live-pi-smoke.test.ts` runs against `/home/luyao/.local/bin/pi` when accessible and skips cleanly in restricted sandboxed environments where `~/.local/bin/pi` is not exposed.
+- **Offline live-binary smoke test skipped**: `tests/live-pi-smoke.test.ts` runs against the binary returned by `resolvePiBinary()` when accessible and skips cleanly in restricted sandboxed environments where no local `pi` binary is exposed.

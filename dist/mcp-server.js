@@ -3258,8 +3258,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path5) {
-      let input = path5;
+    function removeDotSegments(path6) {
+      let input = path6;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3333,11 +3333,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path5) {
-      if (path5 === "" || path5[0] === "/") {
-        return removeDotSegments(path5);
+    function removeDotSegmentsRelative(path6) {
+      if (path6 === "" || path6[0] === "/") {
+        return removeDotSegments(path6);
       }
-      const segments = path5.split("/");
+      const segments = path6.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -3700,8 +3700,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path5 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path5 && path5 !== "/" ? path5 : void 0;
+        const path6 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path6 && path6 !== "/" ? path6 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -7729,8 +7729,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path5, errorMaps, issueData } = params;
-  const fullPath = [...path5, ...issueData.path || []];
+  const { data, path: path6, errorMaps, issueData } = params;
+  const fullPath = [...path6, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -7846,11 +7846,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path5, key) {
+  constructor(parent, value, path6, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path5;
+    this._path = path6;
     this._key = key;
   }
   get path() {
@@ -11488,10 +11488,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path5) {
-  if (!path5)
+function getElementAtPath(obj, path6) {
+  if (!path6)
     return obj;
-  return path5.reduce((acc, key) => acc?.[key], obj);
+  return path6.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11811,11 +11811,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path5, issues) {
+function prefixIssues(path6, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path5);
+    iss.path.unshift(path6);
     return iss;
   });
 }
@@ -15228,11 +15228,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path5) {
-  if (path5.length === 0) {
+function getDotPath(path6) {
+  if (path6.length === 0) {
     return "object root";
   }
-  return path5.reduce((acc, seg, index) => {
+  return path6.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -21563,7 +21563,7 @@ var StdioServerTransport = class {
 // src/core/worker-manager.ts
 import crypto2 from "node:crypto";
 import fs4 from "node:fs";
-import path4 from "node:path";
+import path5 from "node:path";
 
 // src/rpc/pi-rpc-client.ts
 import { EventEmitter } from "node:events";
@@ -21984,34 +21984,43 @@ var PiRpcClient = class _PiRpcClient extends EventEmitter {
 // src/core/state-store.ts
 import fs2 from "node:fs";
 import os2 from "node:os";
-import path2 from "node:path";
+import path3 from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+
+// src/core/paths.ts
+import path2 from "node:path";
+function isSameOrSubpath(candidatePath, rootPath) {
+  const rel = path2.relative(path2.resolve(rootPath), path2.resolve(candidatePath));
+  return rel === "" || rel !== ".." && !rel.startsWith(`..${path2.sep}`) && !path2.isAbsolute(rel);
+}
+
+// src/core/state-store.ts
 function matchesTaskCwd(snapshot, cwdFilter) {
-  const normalizedFilter = path2.resolve(cwdFilter);
+  const normalizedFilter = path3.resolve(cwdFilter);
   const candidates = [snapshot.cwd, snapshot.workspaceCwd, snapshot.repoRoot];
   return candidates.some(
-    (candidate) => typeof candidate === "string" && candidate.length > 0 && path2.resolve(candidate) === normalizedFilter
+    (candidate) => typeof candidate === "string" && candidate.length > 0 && isSameOrSubpath(candidate, normalizedFilter)
   );
 }
 function resolveStateDir(overrideDir) {
   const configured = overrideDir?.trim() || process.env.PI_BRIDGE_STATE_DIR?.trim();
   if (configured) {
-    return path2.resolve(configured);
+    return path3.resolve(configured);
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  return path2.join(os2.tmpdir(), `pi-bridge-${uid}`);
+  return path3.join(os2.tmpdir(), `pi-bridge-${uid}`);
 }
 function quoteShellArg(value) {
   const escaped = value.replace(/(["\\$`])/g, "\\$1");
   return `"${escaped}"`;
 }
 function locateWaiterBundle() {
-  const here = path2.dirname(fileURLToPath(import.meta.url));
+  const here = path3.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path2.resolve(here, "waiter.js"),
-    path2.resolve(here, "../dist/waiter.js"),
-    path2.resolve(here, "../../dist/waiter.js")
+    path3.resolve(here, "waiter.js"),
+    path3.resolve(here, "../dist/waiter.js"),
+    path3.resolve(here, "../../dist/waiter.js")
   ];
   for (const candidate of candidates) {
     if (fs2.existsSync(candidate)) {
@@ -22038,20 +22047,18 @@ var StateStore = class {
   worktreesDir;
   constructor(stateDir) {
     this.stateDir = resolveStateDir(stateDir);
-    this.tasksDir = path2.join(this.stateDir, "tasks");
-    this.logsDir = path2.join(this.stateDir, "logs");
-    this.worktreesDir = path2.join(this.stateDir, "worktrees");
+    this.tasksDir = path3.join(this.stateDir, "tasks");
+    this.logsDir = path3.join(this.stateDir, "logs");
+    this.worktreesDir = path3.join(this.stateDir, "worktrees");
     fs2.mkdirSync(this.tasksDir, { recursive: true, mode: 448 });
     fs2.mkdirSync(this.logsDir, { recursive: true, mode: 448 });
   }
   /** Return the path where the sandbox-safe waiter CLI is staged. */
   waiterPath() {
-    return path2.join(this.stateDir, "bin", "wait.mjs");
+    return path3.join(this.stateDir, "bin", "wait.mjs");
   }
   /** Stage the zero-dependency waiter bundle atomically into `<stateDir>/bin/wait.mjs`. */
   ensureWaiterStaged() {
-    const binDir = path2.join(this.stateDir, "bin");
-    fs2.mkdirSync(binDir, { recursive: true, mode: 448 });
     const sourceBuf = fs2.readFileSync(locateWaiterBundle());
     const destPath = this.waiterPath();
     try {
@@ -22060,16 +22067,13 @@ var StateStore = class {
       }
     } catch {
     }
-    const suffix = crypto.randomBytes(6).toString("hex");
-    const tmpPath = `${destPath}.${process.pid}.${suffix}.tmp`;
-    fs2.writeFileSync(tmpPath, sourceBuf, { mode: 493 });
-    fs2.renameSync(tmpPath, destPath);
+    this.writeAtomic(destPath, sourceBuf, 493);
     return destPath;
   }
   /** Build the ready-to-run `run_command` waiter invocation string. */
   buildWaitCommand(cwd, taskIds) {
     const waiter = this.ensureWaiterStaged();
-    const parts = ["node", quoteShellArg(waiter), "--cwd", quoteShellArg(path2.resolve(cwd))];
+    const parts = ["node", quoteShellArg(waiter), "--cwd", quoteShellArg(path3.resolve(cwd))];
     if (taskIds && taskIds.length > 0) {
       parts.push("--task", quoteShellArg(taskIds.join(",")));
     }
@@ -22094,30 +22098,33 @@ var StateStore = class {
       return "";
     }
   }
-  /** Read a single task snapshot by ID, reconciling dead worker PIDs to `failed`. */
-  readTask(taskId) {
+  /** Read a single task snapshot by ID, optionally reconciling dead worker PIDs to `failed`. */
+  readTask(taskId, options) {
     const filePath = this.taskFilePath(taskId);
     if (!fs2.existsSync(filePath)) {
       return null;
     }
     const raw = fs2.readFileSync(filePath, "utf8");
     const snapshot = JSON.parse(raw);
-    return this.reconcileStalePid(snapshot);
+    const reconcile = options?.reconcile ?? true;
+    return reconcile ? this.reconcileStalePid(snapshot) : snapshot;
   }
   /** List all persisted task snapshots, optionally filtered by workspace `cwd`. */
-  listTasks(cwdFilter) {
+  listTasks(cwdFilter, options) {
     if (!fs2.existsSync(this.tasksDir)) {
       return [];
     }
-    const normalizedFilter = cwdFilter ? path2.resolve(cwdFilter) : null;
+    const reconcile = options?.reconcile ?? true;
+    const normalizedFilter = cwdFilter ? path3.resolve(cwdFilter) : null;
     const entries = fs2.readdirSync(this.tasksDir);
     const tasks = [];
     for (const entry of entries) {
       if (!entry.endsWith(".json")) continue;
-      const filePath = path2.join(this.tasksDir, entry);
+      const filePath = path3.join(this.tasksDir, entry);
       try {
         const raw = fs2.readFileSync(filePath, "utf8");
-        const snapshot = this.reconcileStalePid(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        const snapshot = reconcile ? this.reconcileStalePid(parsed) : parsed;
         if (normalizedFilter && !matchesTaskCwd(snapshot, normalizedFilter)) {
           continue;
         }
@@ -22145,28 +22152,28 @@ var StateStore = class {
     }
     return snapshot;
   }
-  writeAtomic(finalPath, content) {
-    fs2.mkdirSync(path2.dirname(finalPath), { recursive: true, mode: 448 });
+  writeAtomic(finalPath, content, mode = 384) {
+    fs2.mkdirSync(path3.dirname(finalPath), { recursive: true, mode: 448 });
     const suffix = crypto.randomBytes(6).toString("hex");
     const tmpPath = `${finalPath}.${process.pid}.${suffix}.tmp`;
     fs2.writeFileSync(tmpPath, content, {
-      encoding: "utf8",
-      mode: 384
+      ...typeof content === "string" ? { encoding: "utf8" } : {},
+      mode
     });
     fs2.renameSync(tmpPath, finalPath);
   }
   taskFilePath(taskId) {
-    return path2.join(this.tasksDir, `${taskId}.json`);
+    return path3.join(this.tasksDir, `${taskId}.json`);
   }
   stderrFilePath(taskId) {
-    return path2.join(this.logsDir, `${taskId}.stderr`);
+    return path3.join(this.logsDir, `${taskId}.stderr`);
   }
 };
 
 // src/core/worktree-manager.ts
 import { execFile } from "node:child_process";
 import fs3 from "node:fs";
-import path3 from "node:path";
+import path4 from "node:path";
 import { promisify } from "node:util";
 var execFileAsync = promisify(execFile);
 function formatGitError(err) {
@@ -22191,7 +22198,7 @@ async function runGit(cwd, args) {
 var WorktreeManager = class {
   worktreesDir;
   constructor(worktreesDir) {
-    this.worktreesDir = path3.resolve(worktreesDir);
+    this.worktreesDir = path4.resolve(worktreesDir);
   }
   /**
    * Validate that `cwd` is inside a git repository with an existing HEAD commit,
@@ -22214,7 +22221,7 @@ var WorktreeManager = class {
       );
     }
     const branch = `pi-bridge/${taskId}`;
-    const worktreePath = path3.join(this.worktreesDir, taskId);
+    const worktreePath = path4.join(this.worktreesDir, taskId);
     fs3.mkdirSync(this.worktreesDir, { recursive: true, mode: 448 });
     try {
       await runGit(repoRoot, ["worktree", "add", "-b", branch, worktreePath, "HEAD"]);
@@ -22224,15 +22231,16 @@ var WorktreeManager = class {
       );
     }
     return {
-      repoRoot: path3.resolve(repoRoot),
-      worktreePath: path3.resolve(worktreePath),
+      repoRoot: path4.resolve(repoRoot),
+      worktreePath: path4.resolve(worktreePath),
       branch
     };
   }
   /**
    * Inspect live working-tree status, commits ahead of repo HEAD, and diff stat for a Worktree.
    */
-  async summarizeWorktree(repoRoot, worktreePath, branch) {
+  async summarizeWorktree(ref) {
+    const { repoRoot, worktreePath, branch } = ref;
     if (!fs3.existsSync(worktreePath)) {
       return {
         worktreePath,
@@ -22282,7 +22290,8 @@ var WorktreeManager = class {
   /**
    * Remove a task's Worktree and/or delete its branch without ever auto-merging.
    */
-  async cleanupWorktree(repoRoot, worktreePath, branch, options) {
+  async cleanupWorktree(ref, options) {
+    const { repoRoot, worktreePath, branch } = ref;
     let worktreeRemoved = false;
     let branchDeleted = false;
     if (options.removeWorktree && fs3.existsSync(worktreePath)) {
@@ -22317,6 +22326,16 @@ var WorktreeManager = class {
 
 // src/core/worker-manager.ts
 var MAX_RECENT_TOOLS = 20;
+function extractWorktreeRef(snapshot) {
+  if (!snapshot.repoRoot || !snapshot.worktreePath || !snapshot.branch) {
+    return null;
+  }
+  return {
+    repoRoot: snapshot.repoRoot,
+    worktreePath: snapshot.worktreePath,
+    branch: snapshot.branch
+  };
+}
 function summarizeArgs(args) {
   if (args === void 0 || args === null) return void 0;
   try {
@@ -22378,7 +22397,7 @@ var WorkerManager = class {
   }
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
   async dispatch(params) {
-    const requestedCwd = path4.resolve(params.cwd ?? process.cwd());
+    const requestedCwd = path5.resolve(params.cwd ?? process.cwd());
     if (!fs4.existsSync(requestedCwd) || !fs4.statSync(requestedCwd).isDirectory()) {
       throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
     }
@@ -22399,12 +22418,11 @@ var WorkerManager = class {
         thinking: params.thinking,
         tools: params.tools,
         appendSystemPrompt: params.appendSystemPrompt,
-        ephemeral: params.ephemeral,
-        offline: params.offline
+        ephemeral: params.ephemeral
       });
     } catch (err) {
       if (allocation) {
-        await this.worktrees.cleanupWorktree(allocation.repoRoot, allocation.worktreePath, allocation.branch, {
+        await this.worktrees.cleanupWorktree(allocation, {
           removeWorktree: true,
           deleteBranch: true,
           force: true
@@ -22478,7 +22496,7 @@ var WorkerManager = class {
    * Send a follow-up prompt or mid-run steering/follow-up message to an existing Pi Worker.
    */
   async send(params) {
-    const worker = this.requireActiveOrPersistedWorker(params.taskId);
+    const worker = this.requireActiveWorker(params.taskId, "send to task");
     if (worker.snapshot.status === "needs_input") {
       throw new Error(
         `Cannot send message while task ${params.taskId} is awaiting extension UI input (needs_input); respond via pi_respond first.`
@@ -22544,14 +22562,11 @@ var WorkerManager = class {
     };
   }
   async enrichTaskStatus(task) {
-    if (!task.worktreePath || !task.branch || !task.repoRoot) {
+    const ref = extractWorktreeRef(task);
+    if (!ref) {
       return task;
     }
-    const summary = await this.worktrees.summarizeWorktree(
-      task.repoRoot,
-      task.worktreePath,
-      task.branch
-    );
+    const summary = await this.worktrees.summarizeWorktree(ref);
     return {
       ...task,
       ...summary
@@ -22559,16 +22574,7 @@ var WorkerManager = class {
   }
   /** Deliver a response to a pending blocking extension UI dialog and resume `running`. */
   async respond(params) {
-    const worker = this.workers.get(params.taskId);
-    if (!worker) {
-      const stored = this.store.readTask(params.taskId);
-      if (!stored) {
-        throw new Error(`Unknown taskId: ${params.taskId}`);
-      }
-      throw new Error(
-        `Task ${params.taskId} is not an active worker (status: ${stored.status})`
-      );
-    }
+    const worker = this.requireActiveWorker(params.taskId, "respond to task");
     const pending = worker.snapshot.pendingUiRequest;
     if (worker.snapshot.status !== "needs_input" || !pending) {
       throw new Error(
@@ -22657,41 +22663,16 @@ var WorkerManager = class {
       if (!worker && !persisted) {
         throw new Error(`Unknown taskId: ${params.taskId}`);
       }
-      let snapshot;
-      let exited = true;
-      if (worker) {
-        const active = !worker.settled && !worker.client.hasExited();
-        if (active && !params.force) {
-          throw new Error(
-            `Cannot clean up active task ${params.taskId} (status: ${worker.snapshot.status}); abort it first or pass force: true`
-          );
-        }
-        if (active) {
-          this.markSettled(worker, "aborted", null);
-        }
-        await worker.client.close();
-        this.workers.delete(params.taskId);
-        snapshot = worker.snapshot;
-        exited = worker.client.hasExited();
-      } else {
-        snapshot = persisted;
-      }
+      const snapshot = worker ? worker.snapshot : persisted;
+      const exited = worker ? await this.stopWorkerForCleanup(worker, params.force) : true;
       const worktreeResult = await this.cleanupTaskWorktree(snapshot, params);
       return {
-        cleaned: [
-          {
-            taskId: params.taskId,
-            status: snapshot.status,
-            pid: snapshot.pid,
-            exited,
-            ...worktreeResult ?? {}
-          }
-        ],
+        cleaned: [this.buildCleanedEntry(snapshot, exited, worktreeResult)],
         skipped: []
       };
     }
     const persistedTasks = this.store.listTasks(params.cwd);
-    const cwdFilter = params.cwd ? path4.resolve(params.cwd) : null;
+    const cwdFilter = params.cwd ? path5.resolve(params.cwd) : null;
     const toClose = [];
     const skipped = [];
     const seenTaskIds = /* @__PURE__ */ new Set();
@@ -22700,8 +22681,7 @@ var WorkerManager = class {
         continue;
       }
       seenTaskIds.add(worker.snapshot.taskId);
-      const active = !worker.settled && !worker.client.hasExited();
-      if (active && !params.force) {
+      if (!worker.settled && !worker.client.hasExited() && !params.force) {
         skipped.push({
           taskId: worker.snapshot.taskId,
           status: worker.snapshot.status,
@@ -22709,77 +22689,75 @@ var WorkerManager = class {
         });
         continue;
       }
-      if (active) {
-        this.markSettled(worker, "aborted", null);
-      }
       toClose.push(worker);
     }
     const cleaned = [];
     await Promise.all(
       toClose.map(async (worker) => {
-        await worker.client.close();
-        this.workers.delete(worker.snapshot.taskId);
-        try {
-          const worktreeResult = await this.cleanupTaskWorktree(worker.snapshot, params);
-          cleaned.push({
-            taskId: worker.snapshot.taskId,
-            status: worker.snapshot.status,
-            pid: worker.snapshot.pid,
-            exited: worker.client.hasExited(),
-            ...worktreeResult ?? {}
-          });
-        } catch (err) {
-          skipped.push({
-            taskId: worker.snapshot.taskId,
-            status: worker.snapshot.status,
-            reason: err instanceof Error ? err.message : String(err)
-          });
-        }
+        const exited = await this.stopWorkerForCleanup(worker, params.force);
+        await this.tryCleanupEntry(worker.snapshot, exited, params, cleaned, skipped);
       })
     );
     if (params.removeWorktree || params.deleteBranch) {
       for (const task of persistedTasks) {
         if (seenTaskIds.has(task.taskId)) continue;
-        if (!task.repoRoot || !task.worktreePath || !task.branch) continue;
-        const hasArtifacts = fs4.existsSync(task.worktreePath) || await this.worktrees.branchExists(task.repoRoot, task.branch);
+        const ref = extractWorktreeRef(task);
+        if (!ref) continue;
+        const hasArtifacts = fs4.existsSync(ref.worktreePath) || await this.worktrees.branchExists(ref.repoRoot, ref.branch);
         if (!hasArtifacts) continue;
-        try {
-          const worktreeResult = await this.cleanupTaskWorktree(task, params);
-          cleaned.push({
-            taskId: task.taskId,
-            status: task.status,
-            pid: task.pid,
-            exited: true,
-            ...worktreeResult ?? {}
-          });
-        } catch (err) {
-          skipped.push({
-            taskId: task.taskId,
-            status: task.status,
-            reason: err instanceof Error ? err.message : String(err)
-          });
-        }
+        await this.tryCleanupEntry(task, true, params, cleaned, skipped);
       }
     }
     return { cleaned, skipped };
   }
+  async stopWorkerForCleanup(worker, force) {
+    const active = !worker.settled && !worker.client.hasExited();
+    if (active && !force) {
+      throw new Error(
+        `Cannot clean up active task ${worker.snapshot.taskId} (status: ${worker.snapshot.status}); abort it first or pass force: true`
+      );
+    }
+    if (active) {
+      this.markSettled(worker, "aborted", null);
+    }
+    await worker.client.close();
+    this.workers.delete(worker.snapshot.taskId);
+    return worker.client.hasExited();
+  }
+  buildCleanedEntry(snapshot, exited, worktreeResult) {
+    return {
+      taskId: snapshot.taskId,
+      status: snapshot.status,
+      pid: snapshot.pid,
+      exited,
+      ...worktreeResult ?? {}
+    };
+  }
+  async tryCleanupEntry(snapshot, exited, params, cleaned, skipped) {
+    try {
+      const worktreeResult = await this.cleanupTaskWorktree(snapshot, params);
+      cleaned.push(this.buildCleanedEntry(snapshot, exited, worktreeResult));
+    } catch (err) {
+      skipped.push({
+        taskId: snapshot.taskId,
+        status: snapshot.status,
+        reason: err instanceof Error ? err.message : String(err)
+      });
+    }
+  }
   async cleanupTaskWorktree(snapshot, params) {
-    if (!snapshot.repoRoot || !snapshot.worktreePath || !snapshot.branch) {
+    const ref = extractWorktreeRef(snapshot);
+    if (!ref) {
       return null;
     }
     if (!params.removeWorktree && !params.deleteBranch) {
       return { worktreeRemoved: false, branchDeleted: false };
     }
-    return this.worktrees.cleanupWorktree(
-      snapshot.repoRoot,
-      snapshot.worktreePath,
-      snapshot.branch,
-      {
-        removeWorktree: params.removeWorktree,
-        deleteBranch: params.deleteBranch,
-        force: params.force
-      }
-    );
+    return this.worktrees.cleanupWorktree(ref, {
+      removeWorktree: params.removeWorktree,
+      deleteBranch: params.deleteBranch,
+      force: params.force
+    });
   }
   /** Gracefully terminate all active Pi Worker subprocesses. */
   async shutdown() {
@@ -22995,34 +22973,36 @@ var WorkerManager = class {
       });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      if (!worker.settled) {
-        worker.settled = true;
-        worker.snapshot.status = "failed";
-        worker.snapshot.error = errMsg;
-        this.persist(worker);
-      }
-      if (options.closeOnError) {
-        await worker.client.close().catch(() => {
-        });
-      }
-      throw new Error(`Failed to send prompt: ${errMsg}`);
+      return this.failPromptCommand(
+        worker,
+        errMsg,
+        options.closeOnError,
+        "Failed to send prompt"
+      );
     }
     if (!response.success) {
-      worker.settled = true;
-      worker.snapshot.status = "failed";
-      worker.snapshot.error = response.error;
-      this.persist(worker);
-      if (options.closeOnError) {
-        await worker.client.close().catch(() => {
-        });
-      }
-      throw new Error(`Pi rejected prompt: ${response.error}`);
+      return this.failPromptCommand(
+        worker,
+        response.error,
+        options.closeOnError,
+        "Pi rejected prompt"
+      );
     }
     const disposition = response.data?.disposition ?? "started";
     if (disposition === "handled" && !worker.settled) {
       this.markSettled(worker, "completed", null);
     }
     return disposition;
+  }
+  async failPromptCommand(worker, errorDetail, closeOnError, prefix) {
+    if (!worker.settled) {
+      this.markSettled(worker, "failed", errorDetail);
+    }
+    if (closeOnError) {
+      await worker.client.close().catch(() => {
+      });
+    }
+    throw new Error(`${prefix}: ${errorDetail}`);
   }
   markSettled(worker, status, error2) {
     worker.settled = true;
@@ -23050,7 +23030,7 @@ var WorkerManager = class {
       worker.settledListeners.add(onSettled);
     });
   }
-  requireActiveOrPersistedWorker(taskId) {
+  requireActiveWorker(taskId, action) {
     const persisted = this.store.readTask(taskId);
     const worker = this.workers.get(taskId);
     if (!worker) {
@@ -23058,7 +23038,7 @@ var WorkerManager = class {
         throw new Error(`Unknown taskId: ${taskId}`);
       }
       throw new Error(
-        `Cannot send to task ${taskId}: Pi Worker process is not running (status: ${persisted.status})`
+        `Cannot ${action} ${taskId}: Pi Worker process is not running (status: ${persisted.status})`
       );
     }
     if (worker.client.hasExited()) {
@@ -23066,7 +23046,7 @@ var WorkerManager = class {
       const stderr = exitInfo?.stderr.trim();
       const detail = stderr ? `: ${stderr}` : "";
       throw new Error(
-        `Cannot send to task ${taskId}: Pi Worker process is not running (status: ${worker.snapshot.status})${detail}`
+        `Cannot ${action} ${taskId}: Pi Worker process is not running (status: ${worker.snapshot.status})${detail}`
       );
     }
     return worker;
@@ -23119,7 +23099,6 @@ function createPiBridgeServer(manager = new WorkerManager()) {
         tools: external_exports.union([external_exports.string().min(1), external_exports.array(external_exports.string().min(1))]).optional().describe("Optional Pi --tools allowlist or +name/-name modifiers."),
         appendSystemPrompt: external_exports.string().min(1).optional().describe("Optional text or path passed via --append-system-prompt."),
         ephemeral: external_exports.boolean().optional().describe("When true, pass --no-session so the session is not persisted."),
-        offline: external_exports.boolean().optional().describe("When true, pass --offline to disable network catalog refreshes."),
         worktree: external_exports.boolean().optional().describe(
           "When true, allocate an isolated git branch (pi-bridge/<taskId>) and Worktree under the runtime state directory for parallel Pi Workers."
         )

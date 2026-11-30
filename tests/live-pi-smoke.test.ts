@@ -2,20 +2,20 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
-import { PiRpcClient } from "../src/rpc/pi-rpc-client.ts";
-
-const LIVE_PI_BIN = "/home/luyao/.local/bin/pi";
+import path from "node:path";
+import { PiRpcClient, resolvePiBinary } from "../src/rpc/pi-rpc-client.ts";
 
 describe("Live Pi offline RPC smoke test", () => {
   it("completes an offline get_state handshake against the installed pi binary", async (t) => {
-    if (!fs.existsSync(LIVE_PI_BIN)) {
-      t.skip(`Skipping live pi smoke test: ${LIVE_PI_BIN} is not accessible in this environment`);
+    const piBin = resolvePiBinary();
+    if (piBin === "pi" || (piBin.includes(path.sep) && !fs.existsSync(piBin))) {
+      t.skip(`Skipping live pi smoke test: resolved pi binary (${piBin}) is not accessible in this environment`);
       return;
     }
 
     const client = PiRpcClient.spawn({
       cwd: os.tmpdir(),
-      piBin: LIVE_PI_BIN,
+      piBin,
       ephemeral: true,
       offline: true,
     });
@@ -33,6 +33,13 @@ describe("Live Pi offline RPC smoke test", () => {
         assert.equal(typeof state.sessionId, "string");
         assert.equal(typeof state.isStreaming, "boolean");
       }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if ((err as NodeJS.ErrnoException).code === "ENOENT" || msg.includes("ENOENT")) {
+        t.skip(`Skipping live pi smoke test: ${piBin} is not executable (${msg})`);
+        return;
+      }
+      throw err;
     } finally {
       await client.close();
     }

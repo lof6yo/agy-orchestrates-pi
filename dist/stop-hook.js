@@ -1,37 +1,46 @@
 // src/entrypoints/stop-hook.ts
-import path2 from "node:path";
+import path3 from "node:path";
 
 // src/core/state-store.ts
 import fs from "node:fs";
 import os from "node:os";
-import path from "node:path";
+import path2 from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+
+// src/core/paths.ts
+import path from "node:path";
+function isSameOrSubpath(candidatePath, rootPath) {
+  const rel = path.relative(path.resolve(rootPath), path.resolve(candidatePath));
+  return rel === "" || rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+// src/core/state-store.ts
 function matchesTaskCwd(snapshot, cwdFilter) {
-  const normalizedFilter = path.resolve(cwdFilter);
+  const normalizedFilter = path2.resolve(cwdFilter);
   const candidates = [snapshot.cwd, snapshot.workspaceCwd, snapshot.repoRoot];
   return candidates.some(
-    (candidate) => typeof candidate === "string" && candidate.length > 0 && path.resolve(candidate) === normalizedFilter
+    (candidate) => typeof candidate === "string" && candidate.length > 0 && isSameOrSubpath(candidate, normalizedFilter)
   );
 }
 function resolveStateDir(overrideDir) {
   const configured = overrideDir?.trim() || process.env.PI_BRIDGE_STATE_DIR?.trim();
   if (configured) {
-    return path.resolve(configured);
+    return path2.resolve(configured);
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  return path.join(os.tmpdir(), `pi-bridge-${uid}`);
+  return path2.join(os.tmpdir(), `pi-bridge-${uid}`);
 }
 function quoteShellArg(value) {
   const escaped = value.replace(/(["\\$`])/g, "\\$1");
   return `"${escaped}"`;
 }
 function locateWaiterBundle() {
-  const here = path.dirname(fileURLToPath(import.meta.url));
+  const here = path2.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path.resolve(here, "waiter.js"),
-    path.resolve(here, "../dist/waiter.js"),
-    path.resolve(here, "../../dist/waiter.js")
+    path2.resolve(here, "waiter.js"),
+    path2.resolve(here, "../dist/waiter.js"),
+    path2.resolve(here, "../../dist/waiter.js")
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
@@ -58,20 +67,18 @@ var StateStore = class {
   worktreesDir;
   constructor(stateDir) {
     this.stateDir = resolveStateDir(stateDir);
-    this.tasksDir = path.join(this.stateDir, "tasks");
-    this.logsDir = path.join(this.stateDir, "logs");
-    this.worktreesDir = path.join(this.stateDir, "worktrees");
+    this.tasksDir = path2.join(this.stateDir, "tasks");
+    this.logsDir = path2.join(this.stateDir, "logs");
+    this.worktreesDir = path2.join(this.stateDir, "worktrees");
     fs.mkdirSync(this.tasksDir, { recursive: true, mode: 448 });
     fs.mkdirSync(this.logsDir, { recursive: true, mode: 448 });
   }
   /** Return the path where the sandbox-safe waiter CLI is staged. */
   waiterPath() {
-    return path.join(this.stateDir, "bin", "wait.mjs");
+    return path2.join(this.stateDir, "bin", "wait.mjs");
   }
   /** Stage the zero-dependency waiter bundle atomically into `<stateDir>/bin/wait.mjs`. */
   ensureWaiterStaged() {
-    const binDir = path.join(this.stateDir, "bin");
-    fs.mkdirSync(binDir, { recursive: true, mode: 448 });
     const sourceBuf = fs.readFileSync(locateWaiterBundle());
     const destPath = this.waiterPath();
     try {
@@ -80,16 +87,13 @@ var StateStore = class {
       }
     } catch {
     }
-    const suffix = crypto.randomBytes(6).toString("hex");
-    const tmpPath = `${destPath}.${process.pid}.${suffix}.tmp`;
-    fs.writeFileSync(tmpPath, sourceBuf, { mode: 493 });
-    fs.renameSync(tmpPath, destPath);
+    this.writeAtomic(destPath, sourceBuf, 493);
     return destPath;
   }
   /** Build the ready-to-run `run_command` waiter invocation string. */
   buildWaitCommand(cwd, taskIds) {
     const waiter = this.ensureWaiterStaged();
-    const parts = ["node", quoteShellArg(waiter), "--cwd", quoteShellArg(path.resolve(cwd))];
+    const parts = ["node", quoteShellArg(waiter), "--cwd", quoteShellArg(path2.resolve(cwd))];
     if (taskIds && taskIds.length > 0) {
       parts.push("--task", quoteShellArg(taskIds.join(",")));
     }
@@ -114,30 +118,33 @@ var StateStore = class {
       return "";
     }
   }
-  /** Read a single task snapshot by ID, reconciling dead worker PIDs to `failed`. */
-  readTask(taskId) {
+  /** Read a single task snapshot by ID, optionally reconciling dead worker PIDs to `failed`. */
+  readTask(taskId, options) {
     const filePath = this.taskFilePath(taskId);
     if (!fs.existsSync(filePath)) {
       return null;
     }
     const raw = fs.readFileSync(filePath, "utf8");
     const snapshot = JSON.parse(raw);
-    return this.reconcileStalePid(snapshot);
+    const reconcile = options?.reconcile ?? true;
+    return reconcile ? this.reconcileStalePid(snapshot) : snapshot;
   }
   /** List all persisted task snapshots, optionally filtered by workspace `cwd`. */
-  listTasks(cwdFilter) {
+  listTasks(cwdFilter, options) {
     if (!fs.existsSync(this.tasksDir)) {
       return [];
     }
-    const normalizedFilter = cwdFilter ? path.resolve(cwdFilter) : null;
+    const reconcile = options?.reconcile ?? true;
+    const normalizedFilter = cwdFilter ? path2.resolve(cwdFilter) : null;
     const entries = fs.readdirSync(this.tasksDir);
     const tasks = [];
     for (const entry of entries) {
       if (!entry.endsWith(".json")) continue;
-      const filePath = path.join(this.tasksDir, entry);
+      const filePath = path2.join(this.tasksDir, entry);
       try {
         const raw = fs.readFileSync(filePath, "utf8");
-        const snapshot = this.reconcileStalePid(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        const snapshot = reconcile ? this.reconcileStalePid(parsed) : parsed;
         if (normalizedFilter && !matchesTaskCwd(snapshot, normalizedFilter)) {
           continue;
         }
@@ -165,40 +172,45 @@ var StateStore = class {
     }
     return snapshot;
   }
-  writeAtomic(finalPath, content) {
-    fs.mkdirSync(path.dirname(finalPath), { recursive: true, mode: 448 });
+  writeAtomic(finalPath, content, mode = 384) {
+    fs.mkdirSync(path2.dirname(finalPath), { recursive: true, mode: 448 });
     const suffix = crypto.randomBytes(6).toString("hex");
     const tmpPath = `${finalPath}.${process.pid}.${suffix}.tmp`;
     fs.writeFileSync(tmpPath, content, {
-      encoding: "utf8",
-      mode: 384
+      ...typeof content === "string" ? { encoding: "utf8" } : {},
+      mode
     });
     fs.renameSync(tmpPath, finalPath);
   }
   taskFilePath(taskId) {
-    return path.join(this.tasksDir, `${taskId}.json`);
+    return path2.join(this.tasksDir, `${taskId}.json`);
   }
   stderrFilePath(taskId) {
-    return path.join(this.logsDir, `${taskId}.stderr`);
+    return path2.join(this.logsDir, `${taskId}.stderr`);
   }
 };
 
-// src/entrypoints/stop-hook.ts
-function isSameOrSubpath(candidatePath, rootPath) {
-  const rel = path2.relative(rootPath, candidatePath);
-  return rel === "" || !rel.startsWith("..") && !path2.isAbsolute(rel);
+// src/entrypoints/hook-utils.ts
+async function readStdinUtf8() {
+  const chunks = [];
+  for await (const chunk of process.stdin) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
+
+// src/entrypoints/stop-hook.ts
 function collectWorkspaceRoots(input) {
   const roots = /* @__PURE__ */ new Set();
   if (Array.isArray(input.workspacePaths)) {
     for (const p of input.workspacePaths) {
       if (typeof p === "string" && p.trim()) {
-        roots.add(path2.resolve(p.trim()));
+        roots.add(path3.resolve(p.trim()));
       }
     }
   }
   if (typeof input.cwd === "string" && input.cwd.trim()) {
-    roots.add(path2.resolve(input.cwd.trim()));
+    roots.add(path3.resolve(input.cwd.trim()));
   }
   return Array.from(roots);
 }
@@ -239,17 +251,11 @@ function evaluateStopHook(input, store = new StateStore()) {
   if (workspaceRoots.length === 0) {
     return {};
   }
-  const activeTasks = store.listTasks().filter((task) => {
+  const activeTasks = store.listTasks(void 0, { reconcile: false }).filter((task) => {
     if (task.status !== "running" && task.status !== "needs_input") {
       return false;
     }
-    const candidates = [task.cwd, task.workspaceCwd, task.repoRoot].filter(
-      (p) => typeof p === "string" && p.length > 0
-    );
-    return candidates.some((candidate) => {
-      const resolved = path2.resolve(candidate);
-      return workspaceRoots.some((root) => isSameOrSubpath(resolved, root));
-    });
+    return workspaceRoots.some((root) => matchesTaskCwd(task, root));
   });
   if (activeTasks.length === 0) {
     return {};
@@ -259,13 +265,6 @@ function evaluateStopHook(input, store = new StateStore()) {
     decision: "continue",
     reason: buildContinueReason(store, primaryCwd, activeTasks)
   };
-}
-async function readStdinUtf8() {
-  const chunks = [];
-  for await (const chunk of process.stdin) {
-    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }
 async function main() {
   const raw = (await readStdinUtf8()).trim();

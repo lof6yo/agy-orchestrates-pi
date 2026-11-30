@@ -25,6 +25,7 @@ import {
 import {
   WorktreeManager,
   type WorktreeAllocation,
+  type WorktreeRef,
   type WorktreeSummary,
 } from "./worktree-manager.ts";
 
@@ -40,7 +41,6 @@ export interface DispatchParams {
   tools?: string | string[];
   appendSystemPrompt?: string;
   ephemeral?: boolean;
-  offline?: boolean;
   worktree?: boolean;
 }
 
@@ -140,6 +140,17 @@ interface ManagedWorker {
   lastAssistantError: string | null;
   settled: boolean;
   settledListeners: Set<() => void>;
+}
+
+function extractWorktreeRef(snapshot: TaskSnapshot): WorktreeRef | null {
+  if (!snapshot.repoRoot || !snapshot.worktreePath || !snapshot.branch) {
+    return null;
+  }
+  return {
+    repoRoot: snapshot.repoRoot,
+    worktreePath: snapshot.worktreePath,
+    branch: snapshot.branch,
+  };
 }
 
 function summarizeArgs(args: unknown): string | undefined {
@@ -248,12 +259,11 @@ export class WorkerManager {
         tools: params.tools,
         appendSystemPrompt: params.appendSystemPrompt,
         ephemeral: params.ephemeral,
-        offline: params.offline,
       });
     } catch (err) {
       if (allocation) {
         await this.worktrees
-          .cleanupWorktree(allocation.repoRoot, allocation.worktreePath, allocation.branch, {
+          .cleanupWorktree(allocation, {
             removeWorktree: true,
             deleteBranch: true,
             force: true,
@@ -338,7 +348,7 @@ export class WorkerManager {
    * Send a follow-up prompt or mid-run steering/follow-up message to an existing Pi Worker.
    */
   async send(params: SendParams): Promise<SendResult> {
-    const worker = this.requireActiveOrPersistedWorker(params.taskId);
+    const worker = this.requireActiveWorker(params.taskId, "send to task");
     if (worker.snapshot.status === "needs_input") {
       throw new Error(
         `Cannot send message while task ${params.taskId} is awaiting extension UI input (needs_input); respond via pi_respond first.`,
@@ -419,14 +429,11 @@ export class WorkerManager {
   }
 
   private async enrichTaskStatus(task: TaskSnapshot): Promise<TaskStatusResult> {
-    if (!task.worktreePath || !task.branch || !task.repoRoot) {
+    const ref = extractWorktreeRef(task);
+    if (!ref) {
       return task;
     }
-    const summary = await this.worktrees.summarizeWorktree(
-      task.repoRoot,
-      task.worktreePath,
-      task.branch,
-    );
+    const summary = await this.worktrees.summarizeWorktree(ref);
     return {
       ...task,
       ...summary,
@@ -435,16 +442,7 @@ export class WorkerManager {
 
   /** Deliver a response to a pending blocking extension UI dialog and resume `running`. */
   async respond(params: RespondParams): Promise<RespondResult> {
-    const worker = this.workers.get(params.taskId);
-    if (!worker) {
-      const stored = this.store.readTask(params.taskId);
-      if (!stored) {
-        throw new Error(`Unknown taskId: ${params.taskId}`);
-      }
-      throw new Error(
-        `Task ${params.taskId} is not an active worker (status: ${stored.status})`,
-      );
-    }
+    const worker = this.requireActiveWorker(params.taskId, "respond to task");
 
     const pending = worker.snapshot.pendingUiRequest;
     if (worker.snapshot.status !== "needs_input" || !pending) {
@@ -545,37 +543,11 @@ export class WorkerManager {
         throw new Error(`Unknown taskId: ${params.taskId}`);
       }
 
-      let snapshot: TaskSnapshot;
-      let exited = true;
-      if (worker) {
-        const active = !worker.settled && !worker.client.hasExited();
-        if (active && !params.force) {
-          throw new Error(
-            `Cannot clean up active task ${params.taskId} (status: ${worker.snapshot.status}); abort it first or pass force: true`,
-          );
-        }
-        if (active) {
-          this.markSettled(worker, "aborted", null);
-        }
-        await worker.client.close();
-        this.workers.delete(params.taskId);
-        snapshot = worker.snapshot;
-        exited = worker.client.hasExited();
-      } else {
-        snapshot = persisted!;
-      }
-
+      const snapshot = worker ? worker.snapshot : persisted!;
+      const exited = worker ? await this.stopWorkerForCleanup(worker, params.force) : true;
       const worktreeResult = await this.cleanupTaskWorktree(snapshot, params);
       return {
-        cleaned: [
-          {
-            taskId: params.taskId,
-            status: snapshot.status,
-            pid: snapshot.pid,
-            exited,
-            ...(worktreeResult ?? {}),
-          },
-        ],
+        cleaned: [this.buildCleanedEntry(snapshot, exited, worktreeResult)],
         skipped: [],
       };
     }
@@ -593,17 +565,13 @@ export class WorkerManager {
         continue;
       }
       seenTaskIds.add(worker.snapshot.taskId);
-      const active = !worker.settled && !worker.client.hasExited();
-      if (active && !params.force) {
+      if (!worker.settled && !worker.client.hasExited() && !params.force) {
         skipped.push({
           taskId: worker.snapshot.taskId,
           status: worker.snapshot.status,
           reason: "Task is still active",
         });
         continue;
-      }
-      if (active) {
-        this.markSettled(worker, "aborted", null);
       }
       toClose.push(worker);
     }
@@ -612,78 +580,95 @@ export class WorkerManager {
 
     await Promise.all(
       toClose.map(async (worker) => {
-        await worker.client.close();
-        this.workers.delete(worker.snapshot.taskId);
-        try {
-          const worktreeResult = await this.cleanupTaskWorktree(worker.snapshot, params);
-          cleaned.push({
-            taskId: worker.snapshot.taskId,
-            status: worker.snapshot.status,
-            pid: worker.snapshot.pid,
-            exited: worker.client.hasExited(),
-            ...(worktreeResult ?? {}),
-          });
-        } catch (err) {
-          skipped.push({
-            taskId: worker.snapshot.taskId,
-            status: worker.snapshot.status,
-            reason: err instanceof Error ? err.message : String(err),
-          });
-        }
+        const exited = await this.stopWorkerForCleanup(worker, params.force);
+        await this.tryCleanupEntry(worker.snapshot, exited, params, cleaned, skipped);
       }),
     );
 
     if (params.removeWorktree || params.deleteBranch) {
       for (const task of persistedTasks) {
         if (seenTaskIds.has(task.taskId)) continue;
-        if (!task.repoRoot || !task.worktreePath || !task.branch) continue;
+        const ref = extractWorktreeRef(task);
+        if (!ref) continue;
         const hasArtifacts =
-          fs.existsSync(task.worktreePath) ||
-          (await this.worktrees.branchExists(task.repoRoot, task.branch));
+          fs.existsSync(ref.worktreePath) ||
+          (await this.worktrees.branchExists(ref.repoRoot, ref.branch));
         if (!hasArtifacts) continue;
 
-        try {
-          const worktreeResult = await this.cleanupTaskWorktree(task, params);
-          cleaned.push({
-            taskId: task.taskId,
-            status: task.status,
-            pid: task.pid,
-            exited: true,
-            ...(worktreeResult ?? {}),
-          });
-        } catch (err) {
-          skipped.push({
-            taskId: task.taskId,
-            status: task.status,
-            reason: err instanceof Error ? err.message : String(err),
-          });
-        }
+        await this.tryCleanupEntry(task, true, params, cleaned, skipped);
       }
     }
 
     return { cleaned, skipped };
   }
 
+  private async stopWorkerForCleanup(
+    worker: ManagedWorker,
+    force?: boolean,
+  ): Promise<boolean> {
+    const active = !worker.settled && !worker.client.hasExited();
+    if (active && !force) {
+      throw new Error(
+        `Cannot clean up active task ${worker.snapshot.taskId} (status: ${worker.snapshot.status}); abort it first or pass force: true`,
+      );
+    }
+    if (active) {
+      this.markSettled(worker, "aborted", null);
+    }
+    await worker.client.close();
+    this.workers.delete(worker.snapshot.taskId);
+    return worker.client.hasExited();
+  }
+
+  private buildCleanedEntry(
+    snapshot: TaskSnapshot,
+    exited: boolean,
+    worktreeResult: { worktreeRemoved: boolean; branchDeleted: boolean } | null,
+  ): CleanupResult["cleaned"][number] {
+    return {
+      taskId: snapshot.taskId,
+      status: snapshot.status,
+      pid: snapshot.pid,
+      exited,
+      ...(worktreeResult ?? {}),
+    };
+  }
+
+  private async tryCleanupEntry(
+    snapshot: TaskSnapshot,
+    exited: boolean,
+    params: CleanupParams,
+    cleaned: CleanupResult["cleaned"],
+    skipped: CleanupResult["skipped"],
+  ): Promise<void> {
+    try {
+      const worktreeResult = await this.cleanupTaskWorktree(snapshot, params);
+      cleaned.push(this.buildCleanedEntry(snapshot, exited, worktreeResult));
+    } catch (err) {
+      skipped.push({
+        taskId: snapshot.taskId,
+        status: snapshot.status,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   private async cleanupTaskWorktree(
     snapshot: TaskSnapshot,
     params: CleanupParams,
   ): Promise<{ worktreeRemoved: boolean; branchDeleted: boolean } | null> {
-    if (!snapshot.repoRoot || !snapshot.worktreePath || !snapshot.branch) {
+    const ref = extractWorktreeRef(snapshot);
+    if (!ref) {
       return null;
     }
     if (!params.removeWorktree && !params.deleteBranch) {
       return { worktreeRemoved: false, branchDeleted: false };
     }
-    return this.worktrees.cleanupWorktree(
-      snapshot.repoRoot,
-      snapshot.worktreePath,
-      snapshot.branch,
-      {
-        removeWorktree: params.removeWorktree,
-        deleteBranch: params.deleteBranch,
-        force: params.force,
-      },
-    );
+    return this.worktrees.cleanupWorktree(ref, {
+      removeWorktree: params.removeWorktree,
+      deleteBranch: params.deleteBranch,
+      force: params.force,
+    });
   }
 
   /** Gracefully terminate all active Pi Worker subprocesses. */
@@ -943,27 +928,21 @@ export class WorkerManager {
       });
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      if (!worker.settled) {
-        worker.settled = true;
-        worker.snapshot.status = "failed";
-        worker.snapshot.error = errMsg;
-        this.persist(worker);
-      }
-      if (options.closeOnError) {
-        await worker.client.close().catch(() => {});
-      }
-      throw new Error(`Failed to send prompt: ${errMsg}`);
+      return this.failPromptCommand(
+        worker,
+        errMsg,
+        options.closeOnError,
+        "Failed to send prompt",
+      );
     }
 
     if (!response.success) {
-      worker.settled = true;
-      worker.snapshot.status = "failed";
-      worker.snapshot.error = response.error;
-      this.persist(worker);
-      if (options.closeOnError) {
-        await worker.client.close().catch(() => {});
-      }
-      throw new Error(`Pi rejected prompt: ${response.error}`);
+      return this.failPromptCommand(
+        worker,
+        response.error,
+        options.closeOnError,
+        "Pi rejected prompt",
+      );
     }
 
     const disposition =
@@ -975,6 +954,21 @@ export class WorkerManager {
     }
 
     return disposition;
+  }
+
+  private async failPromptCommand(
+    worker: ManagedWorker,
+    errorDetail: string,
+    closeOnError: boolean,
+    prefix: string,
+  ): Promise<never> {
+    if (!worker.settled) {
+      this.markSettled(worker, "failed", errorDetail);
+    }
+    if (closeOnError) {
+      await worker.client.close().catch(() => {});
+    }
+    throw new Error(`${prefix}: ${errorDetail}`);
   }
 
   private markSettled(
@@ -1009,7 +1003,7 @@ export class WorkerManager {
     });
   }
 
-  private requireActiveOrPersistedWorker(taskId: string): ManagedWorker {
+  private requireActiveWorker(taskId: string, action: string): ManagedWorker {
     const persisted = this.store.readTask(taskId);
     const worker = this.workers.get(taskId);
     if (!worker) {
@@ -1017,7 +1011,7 @@ export class WorkerManager {
         throw new Error(`Unknown taskId: ${taskId}`);
       }
       throw new Error(
-        `Cannot send to task ${taskId}: Pi Worker process is not running (status: ${persisted.status})`,
+        `Cannot ${action} ${taskId}: Pi Worker process is not running (status: ${persisted.status})`,
       );
     }
     if (worker.client.hasExited()) {
@@ -1025,7 +1019,7 @@ export class WorkerManager {
       const stderr = exitInfo?.stderr.trim();
       const detail = stderr ? `: ${stderr}` : "";
       throw new Error(
-        `Cannot send to task ${taskId}: Pi Worker process is not running (status: ${worker.snapshot.status})${detail}`,
+        `Cannot ${action} ${taskId}: Pi Worker process is not running (status: ${worker.snapshot.status})${detail}`,
       );
     }
     return worker;

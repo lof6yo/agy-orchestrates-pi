@@ -1,5 +1,7 @@
 # pi-bridge
 
+> **Note:** Repository workflow docs live here in `CONTRIBUTING.md` rather than root `AGENTS.md` because Antigravity's plugin loader treats root `AGENTS.md` as an end-user plugin rule, whereas plugin rules live in [`rules/AGENTS.md`](./rules/AGENTS.md).
+
 ## Agent skills
 
 ### Issue tracker
