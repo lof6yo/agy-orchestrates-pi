@@ -5,6 +5,7 @@ import { PiRpcClient, type PiExitInfo } from "../rpc/pi-rpc-client.ts";
 import type {
   AgentMessageLike,
   PromptDisposition,
+  QueuedInputDisposition,
   RpcEvent,
   RpcSessionStats,
   RpcUsage,
@@ -44,12 +45,66 @@ export interface DispatchResult {
   waitCommand: string;
 }
 
+export type SendMode = "follow_up" | "steer";
+
+export interface SendParams {
+  taskId: string;
+  message: string;
+  mode?: SendMode;
+}
+
+export interface SendResult {
+  taskId: string;
+  status: TaskSnapshot["status"];
+  command: "prompt" | SendMode;
+  disposition: PromptDisposition | QueuedInputDisposition;
+  cwd: string;
+  pid: number | null;
+  updatedAt: string;
+  waitCommand: string;
+}
+
+export interface AbortParams {
+  taskId: string;
+  terminate?: boolean;
+}
+
+export interface AbortResult {
+  taskId: string;
+  status: TaskSnapshot["status"];
+  aborted: boolean;
+  terminated: boolean;
+  alive: boolean;
+  updatedAt: string;
+}
+
+export interface CleanupParams {
+  taskId?: string;
+  cwd?: string;
+  force?: boolean;
+}
+
+export interface CleanupResult {
+  cleaned: Array<{
+    taskId: string;
+    status: TaskSnapshot["status"];
+    pid: number | null;
+    exited: boolean;
+  }>;
+  skipped: Array<{
+    taskId: string;
+    status: TaskSnapshot["status"];
+    reason: string;
+  }>;
+}
+
 interface ManagedWorker {
   client: PiRpcClient;
   snapshot: TaskSnapshot;
   textBlocks: Map<number, string>;
   lastAssistantError: string | null;
   settled: boolean;
+  settledListeners: Set<() => void>;
 }
 
 function summarizeArgs(args: unknown): string | undefined {
@@ -170,6 +225,7 @@ export class WorkerManager {
       textBlocks: new Map(),
       lastAssistantError: null,
       settled: false,
+      settledListeners: new Set(),
     };
 
     this.workers.set(taskId, worker);
@@ -179,46 +235,17 @@ export class WorkerManager {
       this.handleWorkerEvent(worker, event);
     });
 
+    client.on("stderr", () => {
+      this.store.writeStderr(taskId, client.getStderr());
+    });
+
     client.on("exit", (exitInfo: PiExitInfo) => {
       this.handleWorkerExit(worker, exitInfo);
     });
 
-    let response;
-    try {
-      response = await client.sendCommand({
-        type: "prompt",
-        message: params.prompt,
-      });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (!worker.settled) {
-        worker.settled = true;
-        worker.snapshot.status = "failed";
-        worker.snapshot.error = message;
-        this.persist(worker);
-      }
-      await client.close().catch(() => {});
-      throw new Error(`Failed to dispatch prompt: ${message}`);
-    }
-
-    if (!response.success) {
-      worker.settled = true;
-      worker.snapshot.status = "failed";
-      worker.snapshot.error = response.error;
-      this.persist(worker);
-      await client.close().catch(() => {});
-      throw new Error(`Pi rejected prompt: ${response.error}`);
-    }
-
-    const disposition =
-      (response.data as { disposition?: PromptDisposition } | undefined)?.disposition ??
-      "started";
-
-    if (disposition === "handled" && !worker.settled) {
-      worker.settled = true;
-      worker.snapshot.status = "completed";
-      this.persist(worker);
-    }
+    const disposition = await this.sendPromptCommand(worker, params.prompt, {
+      closeOnError: true,
+    });
 
     return {
       taskId,
@@ -233,6 +260,71 @@ export class WorkerManager {
     };
   }
 
+  /**
+   * Send a follow-up prompt or mid-run steering/follow-up message to an existing Pi Worker.
+   */
+  async send(params: SendParams): Promise<SendResult> {
+    const worker = this.requireActiveOrPersistedWorker(params.taskId);
+    if (worker.snapshot.status === "needs_input") {
+      throw new Error(
+        `Cannot send message while task ${params.taskId} is awaiting extension UI input (needs_input); respond via pi_respond first.`,
+      );
+    }
+
+    const waitCommand = this.store.buildWaitCommand(worker.snapshot.cwd, [params.taskId]);
+
+    if (!worker.settled && worker.snapshot.status === "running") {
+      const mode: SendMode = params.mode ?? "follow_up";
+      const response = await worker.client.sendCommand({
+        type: mode,
+        message: params.message,
+      });
+
+      if (response.success) {
+        const disposition =
+          (response.data as { disposition?: QueuedInputDisposition } | undefined)
+            ?.disposition ?? "queued";
+        return {
+          taskId: params.taskId,
+          status: worker.snapshot.status,
+          command: mode,
+          disposition,
+          cwd: worker.snapshot.cwd,
+          pid: worker.snapshot.pid,
+          updatedAt: worker.snapshot.updatedAt,
+          waitCommand,
+        };
+      }
+
+      if (worker.client.hasExited()) {
+        throw new Error(`Pi rejected ${mode}: ${response.error}`);
+      }
+      // Worker settled right before steer/follow_up arrived; fall back safely to prompt.
+    }
+
+    worker.settled = false;
+    worker.lastAssistantError = null;
+    worker.textBlocks.clear();
+    worker.snapshot.status = "running";
+    worker.snapshot.error = null;
+    this.persist(worker);
+
+    const disposition = await this.sendPromptCommand(worker, params.message, {
+      closeOnError: false,
+    });
+
+    return {
+      taskId: params.taskId,
+      status: worker.snapshot.status,
+      command: "prompt",
+      disposition,
+      cwd: worker.snapshot.cwd,
+      pid: worker.snapshot.pid,
+      updatedAt: worker.snapshot.updatedAt,
+      waitCommand,
+    };
+  }
+
   /** Return single-task details or list tasks filtered by workspace `cwd`. */
   status(params: { taskId?: string; cwd?: string }): TaskSnapshot | { tasks: TaskSnapshot[] } {
     if (params.taskId) {
@@ -243,6 +335,154 @@ export class WorkerManager {
       return task;
     }
     return { tasks: this.store.listTasks(params.cwd) };
+  }
+
+  /**
+   * Abort an active Delegation Task, optionally terminating the underlying Pi Worker subprocess.
+   */
+  async abort(params: AbortParams): Promise<AbortResult> {
+    const persisted = this.store.readTask(params.taskId);
+    const worker = this.workers.get(params.taskId);
+    if (!worker && !persisted) {
+      throw new Error(`Unknown taskId: ${params.taskId}`);
+    }
+
+    if (!worker || worker.client.hasExited()) {
+      const snapshot = worker?.snapshot ?? persisted!;
+      return {
+        taskId: params.taskId,
+        status: snapshot.status,
+        aborted: snapshot.status === "aborted",
+        terminated: false,
+        alive: false,
+        updatedAt: snapshot.updatedAt,
+      };
+    }
+
+    if (params.terminate) {
+      if (!worker.settled) {
+        this.markSettled(worker, "aborted", null);
+      }
+      await worker.client.close();
+      this.workers.delete(params.taskId);
+      return {
+        taskId: params.taskId,
+        status: worker.snapshot.status,
+        aborted: worker.snapshot.status === "aborted",
+        terminated: true,
+        alive: false,
+        updatedAt: worker.snapshot.updatedAt,
+      };
+    }
+
+    if (!worker.settled) {
+      const settledPromise = this.waitForWorkerSettled(worker, 2_000);
+      const response = await worker.client.sendCommand({ type: "abort" });
+      if (!response.success) {
+        throw new Error(`Pi rejected abort: ${response.error}`);
+      }
+      await settledPromise;
+    }
+
+    return {
+      taskId: params.taskId,
+      status: worker.snapshot.status,
+      aborted: worker.snapshot.status === "aborted",
+      terminated: false,
+      alive: !worker.client.hasExited(),
+      updatedAt: worker.snapshot.updatedAt,
+    };
+  }
+
+  /**
+   * Gracefully shut down finished/idle Pi Workers via stdin EOF with SIGTERM/SIGKILL fallback.
+   */
+  async cleanup(params: CleanupParams = {}): Promise<CleanupResult> {
+    if (params.taskId) {
+      const persisted = this.store.readTask(params.taskId);
+      const worker = this.workers.get(params.taskId);
+      if (!worker && !persisted) {
+        throw new Error(`Unknown taskId: ${params.taskId}`);
+      }
+
+      if (worker) {
+        const active = !worker.settled && !worker.client.hasExited();
+        if (active && !params.force) {
+          throw new Error(
+            `Cannot clean up active task ${params.taskId} (status: ${worker.snapshot.status}); abort it first or pass force: true`,
+          );
+        }
+        if (active) {
+          this.markSettled(worker, "aborted", null);
+        }
+        await worker.client.close();
+        this.workers.delete(params.taskId);
+        return {
+          cleaned: [
+            {
+              taskId: params.taskId,
+              status: worker.snapshot.status,
+              pid: worker.snapshot.pid,
+              exited: worker.client.hasExited(),
+            },
+          ],
+          skipped: [],
+        };
+      }
+
+      return {
+        cleaned: [
+          {
+            taskId: params.taskId,
+            status: persisted!.status,
+            pid: persisted!.pid,
+            exited: true,
+          },
+        ],
+        skipped: [],
+      };
+    }
+
+    // Reconcile any stale persisted PIDs matching the workspace filter.
+    this.store.listTasks(params.cwd);
+
+    const cwdFilter = params.cwd ? path.resolve(params.cwd) : null;
+    const toClose: ManagedWorker[] = [];
+    const skipped: CleanupResult["skipped"] = [];
+
+    for (const worker of this.workers.values()) {
+      if (cwdFilter && path.resolve(worker.snapshot.cwd) !== cwdFilter) {
+        continue;
+      }
+      const active = !worker.settled && !worker.client.hasExited();
+      if (active && !params.force) {
+        skipped.push({
+          taskId: worker.snapshot.taskId,
+          status: worker.snapshot.status,
+          reason: "Task is still active",
+        });
+        continue;
+      }
+      if (active) {
+        this.markSettled(worker, "aborted", null);
+      }
+      toClose.push(worker);
+    }
+
+    const cleaned = await Promise.all(
+      toClose.map(async (worker) => {
+        await worker.client.close();
+        this.workers.delete(worker.snapshot.taskId);
+        return {
+          taskId: worker.snapshot.taskId,
+          status: worker.snapshot.status,
+          pid: worker.snapshot.pid,
+          exited: worker.client.hasExited(),
+        };
+      }),
+    );
+
+    return { cleaned, skipped };
   }
 
   /** Gracefully terminate all active Pi Worker subprocesses. */
@@ -363,16 +603,13 @@ export class WorkerManager {
 
       case "agent_settled": {
         const settledEvent = event as Extract<RpcEvent, { type: "agent_settled" }>;
-        worker.settled = true;
         if (settledEvent.aborted) {
-          worker.snapshot.status = "aborted";
+          this.markSettled(worker, "aborted", null);
         } else if (worker.lastAssistantError) {
-          worker.snapshot.status = "failed";
-          worker.snapshot.error = worker.lastAssistantError;
+          this.markSettled(worker, "failed", worker.lastAssistantError);
         } else {
-          worker.snapshot.status = "completed";
+          this.markSettled(worker, "completed", null);
         }
-        this.persist(worker);
         void this.enrichSettledStats(worker);
         break;
       }
@@ -386,16 +623,14 @@ export class WorkerManager {
     if (worker.settled) {
       return;
     }
-    worker.settled = true;
-    worker.snapshot.status = "failed";
     const exitDetail = exitInfo.signal
       ? `signal ${exitInfo.signal}`
       : `exit code ${exitInfo.code ?? "unknown"}`;
     const stderrSnippet = exitInfo.stderr.trim();
-    worker.snapshot.error = stderrSnippet
+    const error = stderrSnippet
       ? `Pi Worker exited unexpectedly (${exitDetail}): ${stderrSnippet}`
       : `Pi Worker exited unexpectedly (${exitDetail})`;
-    this.persist(worker);
+    this.markSettled(worker, "failed", error);
   }
 
   private async enrichSettledStats(worker: ManagedWorker): Promise<void> {
@@ -424,6 +659,106 @@ export class WorkerManager {
       .sort(([a], [b]) => a - b)
       .map(([, text]) => text)
       .join("");
+  }
+
+  private async sendPromptCommand(
+    worker: ManagedWorker,
+    message: string,
+    options: { closeOnError: boolean },
+  ): Promise<PromptDisposition> {
+    let response;
+    try {
+      response = await worker.client.sendCommand({
+        type: "prompt",
+        message,
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (!worker.settled) {
+        worker.settled = true;
+        worker.snapshot.status = "failed";
+        worker.snapshot.error = errMsg;
+        this.persist(worker);
+      }
+      if (options.closeOnError) {
+        await worker.client.close().catch(() => {});
+      }
+      throw new Error(`Failed to send prompt: ${errMsg}`);
+    }
+
+    if (!response.success) {
+      worker.settled = true;
+      worker.snapshot.status = "failed";
+      worker.snapshot.error = response.error;
+      this.persist(worker);
+      if (options.closeOnError) {
+        await worker.client.close().catch(() => {});
+      }
+      throw new Error(`Pi rejected prompt: ${response.error}`);
+    }
+
+    const disposition =
+      (response.data as { disposition?: PromptDisposition } | undefined)?.disposition ??
+      "started";
+
+    if (disposition === "handled" && !worker.settled) {
+      this.markSettled(worker, "completed", null);
+    }
+
+    return disposition;
+  }
+
+  private markSettled(
+    worker: ManagedWorker,
+    status: "completed" | "failed" | "aborted",
+    error: string | null,
+  ): void {
+    worker.settled = true;
+    worker.snapshot.status = status;
+    worker.snapshot.error = error;
+    this.persist(worker);
+    for (const listener of worker.settledListeners) {
+      listener();
+    }
+    worker.settledListeners.clear();
+  }
+
+  private waitForWorkerSettled(worker: ManagedWorker, timeoutMs: number): Promise<void> {
+    if (worker.settled) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      const onSettled = () => {
+        clearTimeout(timer);
+        worker.settledListeners.delete(onSettled);
+        resolve();
+      };
+      const timer = setTimeout(onSettled, timeoutMs);
+      timer.unref();
+      worker.settledListeners.add(onSettled);
+    });
+  }
+
+  private requireActiveOrPersistedWorker(taskId: string): ManagedWorker {
+    const persisted = this.store.readTask(taskId);
+    const worker = this.workers.get(taskId);
+    if (!worker) {
+      if (!persisted) {
+        throw new Error(`Unknown taskId: ${taskId}`);
+      }
+      throw new Error(
+        `Cannot send to task ${taskId}: Pi Worker process is not running (status: ${persisted.status})`,
+      );
+    }
+    if (worker.client.hasExited()) {
+      const exitInfo = worker.client.getExitInfo();
+      const stderr = exitInfo?.stderr.trim();
+      const detail = stderr ? `: ${stderr}` : "";
+      throw new Error(
+        `Cannot send to task ${taskId}: Pi Worker process is not running (status: ${worker.snapshot.status})${detail}`,
+      );
+    }
+    return worker;
   }
 
   private persist(worker: ManagedWorker): void {
