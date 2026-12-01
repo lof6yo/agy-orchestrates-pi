@@ -21981,11 +21981,427 @@ var PiRpcClient = class _PiRpcClient extends EventEmitter {
   }
 };
 
-// src/core/state-store.ts
+// src/core/task-lifecycle.ts
+var MAX_RECENT_TOOLS = 20;
+function isActiveTaskStatus(status) {
+  return status === "running" || status === "needs_input";
+}
+function isSettledTaskStatus(status) {
+  return !isActiveTaskStatus(status);
+}
+function initTask(params) {
+  const now = params.now ?? (/* @__PURE__ */ new Date()).toISOString();
+  return {
+    snapshot: {
+      taskId: params.taskId,
+      ...params.name ? { name: params.name } : {},
+      cwd: params.cwd,
+      ...params.workspaceCwd ? { workspaceCwd: params.workspaceCwd } : {},
+      ...params.repoRoot ? { repoRoot: params.repoRoot } : {},
+      ...params.worktreePath ? { worktreePath: params.worktreePath } : {},
+      ...params.branch ? { branch: params.branch } : {},
+      status: "running",
+      pid: params.pid,
+      startedAt: now,
+      updatedAt: now,
+      seq: 0,
+      pendingUiRequest: null,
+      recentTools: [],
+      lastAssistantText: null,
+      error: null,
+      stats: null
+    },
+    epoch: 1,
+    textBlocks: /* @__PURE__ */ new Map(),
+    lastAssistantError: null
+  };
+}
+function stepTask(state, input) {
+  const now = input.now ?? (/* @__PURE__ */ new Date()).toISOString();
+  switch (input.kind) {
+    case "rpc_event":
+      return applyRpcEvent(state, input.event, now);
+    case "ui_request":
+      return applyUiRequest(state, input.request, now);
+    case "worker_exit":
+      return applyWorkerExit(state, input.exitInfo, now);
+    case "session_stats":
+      return applySessionStats(state, input.stats, input.epoch, now);
+    case "prompt_outcome":
+      return applyPromptOutcome(state, input.outcome, now);
+    case "send":
+      return applySend(state, input.mode, input.forceReopen ?? false, now);
+    case "respond":
+      return applyRespond(state, input, now);
+    case "abort":
+      return applyAbort(state, input.terminate, now);
+  }
+}
+function noop(state, effect) {
+  return {
+    state,
+    persist: false,
+    settledNow: false,
+    ...effect ? { effect } : {}
+  };
+}
+function persistTransition(state, snapshotPatch, now, statePatch, options) {
+  const nextSnapshot = {
+    ...state.snapshot,
+    ...snapshotPatch,
+    updatedAt: now,
+    seq: state.snapshot.seq + 1
+  };
+  const nextState = {
+    snapshot: nextSnapshot,
+    epoch: statePatch?.epoch ?? state.epoch,
+    textBlocks: statePatch?.textBlocks ?? state.textBlocks,
+    lastAssistantError: statePatch?.lastAssistantError !== void 0 ? statePatch.lastAssistantError : state.lastAssistantError
+  };
+  return {
+    state: nextState,
+    persist: true,
+    settledNow: options?.settledNow ?? false,
+    ...options?.effect ? { effect: options.effect } : {}
+  };
+}
+function settleTask(state, status, error2, now, options) {
+  return persistTransition(
+    state,
+    {
+      status,
+      pendingUiRequest: null,
+      error: error2
+    },
+    now,
+    options?.incrementEpoch ? { epoch: state.epoch + 1 } : void 0,
+    { settledNow: true, effect: options?.effect }
+  );
+}
+function applyRpcEvent(state, event, now) {
+  if (!isActiveTaskStatus(state.snapshot.status)) {
+    return noop(state);
+  }
+  switch (event.type) {
+    case "tool_execution_start": {
+      const startEvent = event;
+      const activity = {
+        toolCallId: startEvent.toolCallId,
+        toolName: startEvent.toolName,
+        argsSummary: summarizeArgs(startEvent.args),
+        status: "running"
+      };
+      const recentTools = [...state.snapshot.recentTools, activity].slice(-MAX_RECENT_TOOLS);
+      return persistTransition(state, { recentTools }, now);
+    }
+    case "tool_execution_end": {
+      const endEvent = event;
+      const idx = state.snapshot.recentTools.findIndex(
+        (t) => t.toolCallId === endEvent.toolCallId
+      );
+      if (idx === -1) {
+        return noop(state);
+      }
+      const existing = state.snapshot.recentTools[idx];
+      const updatedEntry = {
+        ...existing,
+        status: endEvent.isError ? "error" : "completed",
+        ...typeof endEvent.durationMs === "number" ? { durationMs: endEvent.durationMs } : {}
+      };
+      const recentTools = state.snapshot.recentTools.slice();
+      recentTools[idx] = updatedEntry;
+      return persistTransition(state, { recentTools }, now);
+    }
+    case "message_start": {
+      const msgEvent = event;
+      if (msgEvent.message?.role === "assistant") {
+        return {
+          state: { ...state, textBlocks: /* @__PURE__ */ new Map() },
+          persist: false,
+          settledNow: false
+        };
+      }
+      return noop(state);
+    }
+    case "message_update": {
+      const updateEvent = event;
+      let changed = false;
+      let stats = state.snapshot.stats;
+      let lastAssistantText = state.snapshot.lastAssistantText;
+      let nextBlocks = null;
+      if (updateEvent.usage) {
+        stats = mergeUsageIntoStats(stats, updateEvent.usage);
+        changed = true;
+      }
+      const inner = updateEvent.assistantMessageEvent;
+      if (inner && typeof inner.contentIndex === "number") {
+        if (inner.type === "text_delta" && typeof inner.delta === "string") {
+          nextBlocks = new Map(state.textBlocks);
+          const prev = nextBlocks.get(inner.contentIndex) ?? "";
+          nextBlocks.set(inner.contentIndex, prev + inner.delta);
+          lastAssistantText = joinTextBlocks(nextBlocks);
+          changed = true;
+        } else if (inner.type === "text_end" && typeof inner.content === "string") {
+          nextBlocks = new Map(state.textBlocks);
+          nextBlocks.set(inner.contentIndex, inner.content);
+          lastAssistantText = joinTextBlocks(nextBlocks);
+          changed = true;
+        }
+      }
+      if (!changed) {
+        return noop(state);
+      }
+      return persistTransition(
+        state,
+        { stats, lastAssistantText },
+        now,
+        nextBlocks ? { textBlocks: nextBlocks } : void 0
+      );
+    }
+    case "message_end": {
+      const endEvent = event;
+      const msg = endEvent.message;
+      if (msg?.role !== "assistant") {
+        return noop(state);
+      }
+      const text = extractAssistantText(msg);
+      const lastAssistantText = text !== null ? text : state.snapshot.lastAssistantText;
+      const stats = msg.usage ? mergeUsageIntoStats(state.snapshot.stats, msg.usage) : state.snapshot.stats;
+      const lastAssistantError = msg.stopReason === "error" ? msg.errorMessage ?? "Assistant turn ended with error" : null;
+      return persistTransition(
+        state,
+        { lastAssistantText, stats },
+        now,
+        { lastAssistantError }
+      );
+    }
+    case "auto_retry_start":
+      return {
+        state: { ...state, lastAssistantError: null },
+        persist: false,
+        settledNow: false
+      };
+    case "auto_retry_end": {
+      const retryEnd = event;
+      if (retryEnd.success === false && retryEnd.finalError) {
+        return {
+          state: { ...state, lastAssistantError: retryEnd.finalError },
+          persist: false,
+          settledNow: false
+        };
+      }
+      return noop(state);
+    }
+    case "agent_settled": {
+      const settledEvent = event;
+      const effect = { type: "fetch_session_stats", epoch: state.epoch };
+      if (settledEvent.aborted) {
+        return settleTask(state, "aborted", null, now, { effect });
+      }
+      if (state.lastAssistantError) {
+        return settleTask(state, "failed", state.lastAssistantError, now, { effect });
+      }
+      return settleTask(state, "completed", null, now, { effect });
+    }
+    default:
+      return noop(state);
+  }
+}
+function applyUiRequest(state, request, now) {
+  if (!isActiveTaskStatus(state.snapshot.status) || !isBlockingUiMethod(request.method)) {
+    return noop(state);
+  }
+  const pendingUiRequest = {
+    requestId: request.id,
+    method: request.method,
+    ...typeof request.title === "string" ? { title: request.title } : {},
+    ...typeof request.message === "string" ? { message: request.message } : {},
+    ...Array.isArray(request.options) ? { options: request.options.map((o) => String(o)) } : {},
+    ...typeof request.placeholder === "string" ? { placeholder: request.placeholder } : {},
+    ...typeof request.prefill === "string" ? { prefill: request.prefill } : {},
+    ...typeof request.timeout === "number" ? { timeout: request.timeout } : {},
+    requestedAt: now
+  };
+  return persistTransition(
+    state,
+    { status: "needs_input", pendingUiRequest },
+    now
+  );
+}
+function applyRespond(state, input, now) {
+  const { taskId, status, pendingUiRequest } = state.snapshot;
+  if (status !== "needs_input" || !pendingUiRequest) {
+    throw new Error(`Task ${taskId} is not awaiting input (status: ${status})`);
+  }
+  if (input.requestId !== void 0 && input.requestId !== pendingUiRequest.requestId) {
+    throw new Error(
+      `Request ID mismatch for task ${taskId}: expected '${pendingUiRequest.requestId}', got '${input.requestId}'`
+    );
+  }
+  const response = buildUiResponse(pendingUiRequest, input);
+  return persistTransition(
+    state,
+    { status: "running", pendingUiRequest: null },
+    now,
+    void 0,
+    { effect: { type: "rpc_ui_response", response } }
+  );
+}
+function applySend(state, mode, forceReopen, now) {
+  if (state.snapshot.status === "needs_input") {
+    throw new Error(
+      `Cannot send message while task ${state.snapshot.taskId} is awaiting extension UI input (needs_input); respond via pi_respond first.`
+    );
+  }
+  if (state.snapshot.status === "running" && !forceReopen) {
+    return noop(state, { type: "rpc_queued", command: mode });
+  }
+  return persistTransition(
+    state,
+    {
+      status: "running",
+      error: null,
+      pendingUiRequest: null
+    },
+    now,
+    {
+      epoch: state.epoch + 1,
+      textBlocks: /* @__PURE__ */ new Map(),
+      lastAssistantError: null
+    },
+    { effect: { type: "rpc_prompt" } }
+  );
+}
+function applyPromptOutcome(state, outcome, now) {
+  if (!isActiveTaskStatus(state.snapshot.status)) {
+    return noop(state);
+  }
+  if (typeof outcome === "object") {
+    return settleTask(state, "failed", outcome.error, now);
+  }
+  if (outcome === "handled") {
+    return settleTask(state, "completed", null, now);
+  }
+  return noop(state);
+}
+function applyAbort(state, terminate, now) {
+  if (!isActiveTaskStatus(state.snapshot.status)) {
+    return noop(state);
+  }
+  if (terminate) {
+    return settleTask(state, "aborted", null, now, { incrementEpoch: true });
+  }
+  return noop(state, { type: "rpc_abort" });
+}
+function applyWorkerExit(state, exitInfo, now) {
+  if (!isActiveTaskStatus(state.snapshot.status)) {
+    return noop(state);
+  }
+  const exitDetail = exitInfo.signal ? `signal ${exitInfo.signal}` : `exit code ${exitInfo.code ?? "unknown"}`;
+  const stderrSnippet = exitInfo.stderr.trim();
+  const error2 = stderrSnippet ? `Pi Worker exited unexpectedly (${exitDetail}): ${stderrSnippet}` : `Pi Worker exited unexpectedly (${exitDetail})`;
+  return settleTask(state, "failed", error2, now);
+}
+function applySessionStats(state, stats, epoch, now) {
+  if (epoch !== state.epoch || isActiveTaskStatus(state.snapshot.status)) {
+    return noop(state);
+  }
+  return persistTransition(
+    state,
+    { stats: mergeSessionStats(state.snapshot.stats, stats) },
+    now
+  );
+}
+function buildUiResponse(pending, input) {
+  if (input.cancelled === true) {
+    return {
+      type: "extension_ui_response",
+      id: pending.requestId,
+      cancelled: true
+    };
+  }
+  if (pending.method === "confirm") {
+    if (typeof input.confirmed !== "boolean") {
+      throw new Error(
+        `Pending 'confirm' dialog (${pending.requestId}) requires 'confirmed' boolean or 'cancelled: true'`
+      );
+    }
+    return {
+      type: "extension_ui_response",
+      id: pending.requestId,
+      confirmed: input.confirmed
+    };
+  }
+  if (typeof input.value !== "string") {
+    throw new Error(
+      `Pending '${pending.method}' dialog (${pending.requestId}) requires 'value' string or 'cancelled: true'`
+    );
+  }
+  return {
+    type: "extension_ui_response",
+    id: pending.requestId,
+    value: input.value
+  };
+}
+function summarizeArgs(args) {
+  if (args === void 0 || args === null) return void 0;
+  try {
+    const raw = JSON.stringify(args);
+    return raw.length > 160 ? `${raw.slice(0, 157)}...` : raw;
+  } catch {
+    return void 0;
+  }
+}
+function extractAssistantText(message) {
+  if (typeof message.content === "string") {
+    return message.content;
+  }
+  if (!Array.isArray(message.content)) {
+    return null;
+  }
+  const parts = [];
+  for (const block of message.content) {
+    if (typeof block === "object" && block !== null && block.type === "text" && typeof block.text === "string") {
+      parts.push(block.text);
+    }
+  }
+  return parts.length > 0 ? parts.join("") : null;
+}
+function joinTextBlocks(blocks) {
+  return Array.from(blocks.entries()).sort(([a], [b]) => a - b).map(([, text]) => text).join("");
+}
+function mergeUsageIntoStats(existing, usage) {
+  return {
+    ...existing,
+    tokens: {
+      input: usage.input,
+      output: usage.output,
+      cacheRead: usage.cacheRead,
+      cacheWrite: usage.cacheWrite,
+      total: usage.totalTokens
+    },
+    cost: usage.cost?.total ?? existing?.cost
+  };
+}
+function mergeSessionStats(existing, stats) {
+  return {
+    ...existing,
+    sessionId: stats.sessionId ?? existing?.sessionId,
+    userMessages: stats.userMessages ?? existing?.userMessages,
+    assistantMessages: stats.assistantMessages ?? existing?.assistantMessages,
+    toolCalls: stats.toolCalls ?? existing?.toolCalls,
+    toolResults: stats.toolResults ?? existing?.toolResults,
+    totalMessages: stats.totalMessages ?? existing?.totalMessages,
+    tokens: stats.tokens ?? existing?.tokens,
+    cost: stats.cost ?? existing?.cost
+  };
+}
+
+// src/core/wakeup.ts
+import crypto from "node:crypto";
 import fs2 from "node:fs";
 import os2 from "node:os";
 import path3 from "node:path";
-import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 // src/core/paths.ts
@@ -21995,7 +22411,18 @@ function isSameOrSubpath(candidatePath, rootPath) {
   return rel === "" || rel !== ".." && !rel.startsWith(`..${path2.sep}`) && !path2.isAbsolute(rel);
 }
 
-// src/core/state-store.ts
+// src/core/wakeup.ts
+var WakeupAbortError = class extends Error {
+  reason;
+  constructor(reason) {
+    super("Wakeup wait aborted");
+    this.name = "WakeupAbortError";
+    this.reason = reason;
+  }
+};
+function isAttentionOrTerminalStatus(status) {
+  return status === "needs_input" || isSettledTaskStatus(status);
+}
 function matchesTaskCwd(snapshot, cwdFilter) {
   const normalizedFilter = path3.resolve(cwdFilter);
   const candidates = [snapshot.cwd, snapshot.workspaceCwd, snapshot.repoRoot];
@@ -22003,10 +22430,27 @@ function matchesTaskCwd(snapshot, cwdFilter) {
     (candidate) => typeof candidate === "string" && candidate.length > 0 && isSameOrSubpath(candidate, normalizedFilter)
   );
 }
-function resolveStateDir(overrideDir) {
-  const configured = overrideDir?.trim() || process.env.AGY_ORCHESTRATES_PI_STATE_DIR?.trim();
-  if (configured) {
-    return path3.resolve(configured);
+function resolveWakeupStateDir(options) {
+  const explicit = options?.stateDir?.trim();
+  if (explicit) {
+    return path3.resolve(explicit);
+  }
+  const env = options?.env ?? process.env;
+  const fromEnv = env.AGY_ORCHESTRATES_PI_STATE_DIR?.trim();
+  if (fromEnv) {
+    return path3.resolve(fromEnv);
+  }
+  if (options?.scriptUrl) {
+    try {
+      const scriptDir = path3.dirname(fileURLToPath(options.scriptUrl));
+      if (path3.basename(scriptDir) === "bin") {
+        const candidate = path3.resolve(scriptDir, "..");
+        if (fs2.existsSync(path3.join(candidate, "tasks"))) {
+          return candidate;
+        }
+      }
+    } catch {
+    }
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : "user";
   return path3.join(os2.tmpdir(), `agy-orchestrates-pi-${uid}`);
@@ -22014,6 +22458,22 @@ function resolveStateDir(overrideDir) {
 function quoteShellArg(value) {
   const escaped = value.replace(/(["\\$`])/g, "\\$1");
   return `"${escaped}"`;
+}
+function formatWaitCommand(waiterPath, cwd, taskIds) {
+  const parts = ["node", quoteShellArg(waiterPath), "--cwd", quoteShellArg(path3.resolve(cwd))];
+  if (taskIds && taskIds.length > 0) {
+    parts.push("--task", quoteShellArg(taskIds.join(",")));
+  }
+  return parts.join(" ");
+}
+function isPidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    const code = err.code;
+    return code === "EPERM";
+  }
 }
 function locateWaiterBundle() {
   const here = path3.dirname(fileURLToPath(import.meta.url));
@@ -22031,100 +22491,65 @@ function locateWaiterBundle() {
     `Bundled waiter script not found (run npm run build). Checked: ${candidates.join(", ")}`
   );
 }
-function isPidAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    const code = err.code;
-    return code === "EPERM";
-  }
+function writeAtomic(finalPath, content, mode = 384) {
+  fs2.mkdirSync(path3.dirname(finalPath), { recursive: true, mode: 448 });
+  const suffix = crypto.randomBytes(6).toString("hex");
+  const tmpPath = `${finalPath}.${process.pid}.${suffix}.tmp`;
+  fs2.writeFileSync(tmpPath, content, {
+    ...typeof content === "string" ? { encoding: "utf8" } : {},
+    mode
+  });
+  fs2.renameSync(tmpPath, finalPath);
 }
-var StateStore = class {
-  stateDir;
-  tasksDir;
-  logsDir;
-  worktreesDir;
-  constructor(stateDir) {
-    this.stateDir = resolveStateDir(stateDir);
-    this.tasksDir = path3.join(this.stateDir, "tasks");
-    this.logsDir = path3.join(this.stateDir, "logs");
-    this.worktreesDir = path3.join(this.stateDir, "worktrees");
-    fs2.mkdirSync(this.tasksDir, { recursive: true, mode: 448 });
-    fs2.mkdirSync(this.logsDir, { recursive: true, mode: 448 });
-  }
-  /** Return the path where the sandbox-safe waiter CLI is staged. */
-  waiterPath() {
-    return path3.join(this.stateDir, "bin", "wait.mjs");
-  }
-  /** Stage the zero-dependency waiter bundle atomically into `<stateDir>/bin/wait.mjs`. */
-  ensureWaiterStaged() {
-    const sourceBuf = fs2.readFileSync(locateWaiterBundle());
-    const destPath = this.waiterPath();
-    try {
-      if (fs2.existsSync(destPath) && fs2.readFileSync(destPath).equals(sourceBuf)) {
-        return destPath;
+function collectWorkspaceRoots(input) {
+  const roots = /* @__PURE__ */ new Set();
+  if (Array.isArray(input.workspacePaths)) {
+    for (const p of input.workspacePaths) {
+      if (typeof p === "string" && p.trim()) {
+        roots.add(path3.resolve(p.trim()));
       }
-    } catch {
     }
-    this.writeAtomic(destPath, sourceBuf, 493);
-    return destPath;
   }
-  /** Build the ready-to-run `run_command` waiter invocation string. */
-  buildWaitCommand(cwd, taskIds) {
-    const waiter = this.ensureWaiterStaged();
-    const parts = ["node", quoteShellArg(waiter), "--cwd", quoteShellArg(path3.resolve(cwd))];
-    if (taskIds && taskIds.length > 0) {
-      parts.push("--task", quoteShellArg(taskIds.join(",")));
-    }
-    return parts.join(" ");
+  if (typeof input.cwd === "string" && input.cwd.trim()) {
+    roots.add(path3.resolve(input.cwd.trim()));
   }
-  /** Persist a task snapshot atomically via temp-file + rename. */
-  writeTask(snapshot) {
-    this.writeAtomic(this.taskFilePath(snapshot.taskId), JSON.stringify(snapshot, null, 2));
-    return snapshot;
-  }
-  /** Persist buffered stderr diagnostics for stale-PID recovery. */
-  writeStderr(taskId, stderr) {
-    if (!stderr) return;
-    this.writeAtomic(this.stderrFilePath(taskId), stderr);
-  }
-  /** Read persisted stderr diagnostics for a task, or empty string if absent. */
-  readStderr(taskId) {
-    const filePath = this.stderrFilePath(taskId);
+  return Array.from(roots);
+}
+function formatTaskList(tasks) {
+  return tasks.map((t) => t.name ? `${t.taskId} (${t.name})` : t.taskId).join(", ");
+}
+function createObserverForDir(stateDir) {
+  const tasksDir = path3.join(stateDir, "tasks");
+  const logsDir = path3.join(stateDir, "logs");
+  const waiterPath = path3.join(stateDir, "bin", "wait.mjs");
+  const taskFilePath = (taskId) => path3.join(tasksDir, `${taskId}.json`);
+  const stderrFilePath = (taskId) => path3.join(logsDir, `${taskId}.stderr`);
+  const readTask = (taskId) => {
+    const filePath = taskFilePath(taskId);
     try {
-      return fs2.readFileSync(filePath, "utf8");
+      const raw = fs2.readFileSync(filePath, "utf8");
+      return JSON.parse(raw);
     } catch {
-      return "";
-    }
-  }
-  /** Read a single task snapshot by ID, optionally reconciling dead worker PIDs to `failed`. */
-  readTask(taskId, options) {
-    const filePath = this.taskFilePath(taskId);
-    if (!fs2.existsSync(filePath)) {
       return null;
     }
-    const raw = fs2.readFileSync(filePath, "utf8");
-    const snapshot = JSON.parse(raw);
-    const reconcile = options?.reconcile ?? true;
-    return reconcile ? this.reconcileStalePid(snapshot) : snapshot;
-  }
-  /** List all persisted task snapshots, optionally filtered by workspace `cwd`. */
-  listTasks(cwdFilter, options) {
-    if (!fs2.existsSync(this.tasksDir)) {
+  };
+  const listTasks = (cwdFilter) => {
+    if (!fs2.existsSync(tasksDir)) {
       return [];
     }
-    const reconcile = options?.reconcile ?? true;
     const normalizedFilter = cwdFilter ? path3.resolve(cwdFilter) : null;
-    const entries = fs2.readdirSync(this.tasksDir);
+    let entries;
+    try {
+      entries = fs2.readdirSync(tasksDir);
+    } catch {
+      return [];
+    }
     const tasks = [];
     for (const entry of entries) {
       if (!entry.endsWith(".json")) continue;
-      const filePath = path3.join(this.tasksDir, entry);
       try {
-        const raw = fs2.readFileSync(filePath, "utf8");
-        const parsed = JSON.parse(raw);
-        const snapshot = reconcile ? this.reconcileStalePid(parsed) : parsed;
+        const raw = fs2.readFileSync(path3.join(tasksDir, entry), "utf8");
+        const snapshot = JSON.parse(raw);
         if (normalizedFilter && !matchesTaskCwd(snapshot, normalizedFilter)) {
           continue;
         }
@@ -22134,11 +22559,211 @@ var StateStore = class {
     }
     tasks.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
     return tasks;
-  }
-  reconcileStalePid(snapshot) {
-    if ((snapshot.status === "running" || snapshot.status === "needs_input") && snapshot.pid !== null && !isPidAlive(snapshot.pid)) {
+  };
+  const readStderr = (taskId) => {
+    try {
+      return fs2.readFileSync(stderrFilePath(taskId), "utf8");
+    } catch {
+      return "";
+    }
+  };
+  const buildWaitCommand = (cwd, taskIds) => formatWaitCommand(waiterPath, cwd, taskIds);
+  const loadMatchingTasks = (spec) => {
+    if (spec.taskIds.length > 0) {
+      const seen = /* @__PURE__ */ new Set();
+      const tasks = [];
+      for (const id of spec.taskIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const task = readTask(id);
+        if (task) tasks.push(task);
+      }
+      return tasks;
+    }
+    const cwdFilter = spec.all ? void 0 : spec.cwd ?? process.cwd();
+    return listTasks(cwdFilter);
+  };
+  const evaluateWait = (spec) => {
+    const tasks = loadMatchingTasks(spec);
+    if (tasks.length === 0) {
+      return { status: "empty", triggered: [], tasks: [] };
+    }
+    const triggered = tasks.filter((t) => isAttentionOrTerminalStatus(t.status));
+    if (triggered.length > 0) {
+      return { status: "settled", triggered, tasks };
+    }
+    return null;
+  };
+  const wait = (spec, options) => {
+    if (options?.signal?.aborted) {
+      return Promise.reject(new WakeupAbortError(options.signal.reason));
+    }
+    const initial = evaluateWait(spec);
+    if (initial) {
+      return Promise.resolve(initial);
+    }
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      let watcher = null;
+      let pollTimer = null;
+      let timeoutTimer = null;
+      const onAbort = () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        reject(new WakeupAbortError(options?.signal?.reason));
+      };
+      const cleanup = () => {
+        if (watcher) {
+          try {
+            watcher.close();
+          } catch {
+          }
+          watcher = null;
+        }
+        if (pollTimer) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+        }
+        if (timeoutTimer) {
+          clearTimeout(timeoutTimer);
+          timeoutTimer = null;
+        }
+        options?.signal?.removeEventListener("abort", onAbort);
+      };
+      const finish = (result) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        resolve(result);
+      };
+      const check2 = () => {
+        if (finished) return;
+        const outcome = evaluateWait(spec);
+        if (outcome) {
+          finish(outcome);
+        }
+      };
+      options?.signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        watcher = fs2.watch(tasksDir, check2);
+        watcher.on("error", () => {
+        });
+      } catch {
+      }
+      const intervalMs = Math.max(10, options?.scanIntervalMs ?? 500);
+      pollTimer = setInterval(check2, intervalMs);
+      if (spec.timeoutSec !== void 0) {
+        timeoutTimer = setTimeout(() => {
+          finish({ status: "timeout", triggered: [], tasks: loadMatchingTasks(spec) });
+        }, Math.max(1, Math.round(spec.timeoutSec * 1e3)));
+      }
+      check2();
+    });
+  };
+  const evaluateStopHook = (input) => {
+    if (input.terminationReason !== "NO_TOOL_CALL") {
+      return {};
+    }
+    if (input.continuationActive === true) {
+      return {};
+    }
+    if (input.fullyIdle !== true) {
+      return {};
+    }
+    const workspaceRoots = collectWorkspaceRoots(input);
+    if (workspaceRoots.length === 0) {
+      return {};
+    }
+    const activeTasks = listTasks().filter((task) => {
+      if (!isActiveTaskStatus(task.status)) {
+        return false;
+      }
+      return workspaceRoots.some((root) => matchesTaskCwd(task, root));
+    });
+    if (activeTasks.length === 0) {
+      return {};
+    }
+    const primaryCwd = workspaceRoots[0] ?? activeTasks[0].cwd;
+    const needsInput = activeTasks.filter((t) => t.status === "needs_input");
+    const running = activeTasks.filter((t) => t.status === "running");
+    const parts = [];
+    if (needsInput.length > 0) {
+      parts.push(
+        `Pi Worker(s) awaiting input (${formatTaskList(needsInput)}): inspect with pi_status and respond with pi_respond (or cancel with pi_abort).`
+      );
+    }
+    if (running.length > 0) {
+      const waitCmd = buildWaitCommand(
+        primaryCwd,
+        running.map((t) => t.taskId)
+      );
+      parts.push(
+        `Active Pi Worker(s) still running (${formatTaskList(running)}) with no background waiter: run \`${waitCmd}\` via run_command (WaitMsBeforeAsync: 500) to sleep until reactive Wakeup, or inspect with pi_status.`
+      );
+    }
+    return {
+      decision: "continue",
+      reason: parts.join(" ")
+    };
+  };
+  return {
+    stateDir,
+    tasksDir,
+    waiterPath,
+    readTask,
+    listTasks,
+    readStderr,
+    buildWaitCommand,
+    evaluateWait,
+    wait,
+    evaluateStopHook
+  };
+}
+function openWakeupWriter(options) {
+  const stateDir = resolveWakeupStateDir({
+    stateDir: options?.stateDir,
+    env: options?.env
+  });
+  const observer = createObserverForDir(stateDir);
+  const logsDir = path3.join(stateDir, "logs");
+  const worktreesDir = path3.join(stateDir, "worktrees");
+  const probePid = options?.probePidAlive ?? isPidAlive;
+  fs2.mkdirSync(observer.tasksDir, { recursive: true, mode: 448 });
+  fs2.mkdirSync(logsDir, { recursive: true, mode: 448 });
+  const taskFilePath = (taskId) => path3.join(observer.tasksDir, `${taskId}.json`);
+  const stderrFilePath = (taskId) => path3.join(logsDir, `${taskId}.stderr`);
+  const stageWaiter = () => {
+    const sourceBuf = fs2.readFileSync(locateWaiterBundle());
+    const destPath = observer.waiterPath;
+    try {
+      if (fs2.existsSync(destPath) && fs2.readFileSync(destPath).equals(sourceBuf)) {
+        return destPath;
+      }
+    } catch {
+    }
+    writeAtomic(destPath, sourceBuf, 493);
+    return destPath;
+  };
+  const buildWaitCommand = (cwd, taskIds) => {
+    const waiter = stageWaiter();
+    return formatWaitCommand(waiter, cwd, taskIds);
+  };
+  const writeTask = (snapshot) => {
+    writeAtomic(taskFilePath(snapshot.taskId), JSON.stringify(snapshot, null, 2));
+    return snapshot;
+  };
+  const writeStderr = (taskId, stderr) => {
+    if (!stderr) return;
+    writeAtomic(stderrFilePath(taskId), stderr);
+  };
+  const reconcileSnapshot = (snapshot, ownedTaskIds) => {
+    if (ownedTaskIds.has(snapshot.taskId)) {
+      return snapshot;
+    }
+    if (isActiveTaskStatus(snapshot.status) && snapshot.pid !== null && !probePid(snapshot.pid)) {
       const now = (/* @__PURE__ */ new Date()).toISOString();
-      const bufferedStderr = this.readStderr(snapshot.taskId).trim();
+      const bufferedStderr = observer.readStderr(snapshot.taskId).trim();
       const baseError = `Pi Worker process (PID ${snapshot.pid}) is no longer running`;
       const reconciled = {
         ...snapshot,
@@ -22148,27 +22773,28 @@ var StateStore = class {
         seq: snapshot.seq + 1,
         error: snapshot.error ?? (bufferedStderr ? `${baseError}: ${bufferedStderr}` : baseError)
       };
-      return this.writeTask(reconciled);
+      return writeTask(reconciled);
     }
     return snapshot;
-  }
-  writeAtomic(finalPath, content, mode = 384) {
-    fs2.mkdirSync(path3.dirname(finalPath), { recursive: true, mode: 448 });
-    const suffix = crypto.randomBytes(6).toString("hex");
-    const tmpPath = `${finalPath}.${process.pid}.${suffix}.tmp`;
-    fs2.writeFileSync(tmpPath, content, {
-      ...typeof content === "string" ? { encoding: "utf8" } : {},
-      mode
-    });
-    fs2.renameSync(tmpPath, finalPath);
-  }
-  taskFilePath(taskId) {
-    return path3.join(this.tasksDir, `${taskId}.json`);
-  }
-  stderrFilePath(taskId) {
-    return path3.join(this.logsDir, `${taskId}.stderr`);
-  }
-};
+  };
+  const reconcileUnownedTask = (taskId, ownedTaskIds) => {
+    const snapshot = observer.readTask(taskId);
+    if (!snapshot) return null;
+    return reconcileSnapshot(snapshot, ownedTaskIds);
+  };
+  const reconcileUnownedTasks = (ownedTaskIds, cwdFilter) => observer.listTasks(cwdFilter).map((snapshot) => reconcileSnapshot(snapshot, ownedTaskIds));
+  return {
+    ...observer,
+    logsDir,
+    worktreesDir,
+    stageWaiter,
+    buildWaitCommand,
+    writeTask,
+    writeStderr,
+    reconcileUnownedTask,
+    reconcileUnownedTasks
+  };
+}
 
 // src/core/worktree-manager.ts
 import { execFile } from "node:child_process";
@@ -22325,7 +22951,6 @@ var WorktreeManager = class {
 };
 
 // src/core/worker-manager.ts
-var MAX_RECENT_TOOLS = 20;
 function extractWorktreeRef(snapshot) {
   if (!snapshot.repoRoot || !snapshot.worktreePath || !snapshot.branch) {
     return null;
@@ -22336,64 +22961,14 @@ function extractWorktreeRef(snapshot) {
     branch: snapshot.branch
   };
 }
-function summarizeArgs(args) {
-  if (args === void 0 || args === null) return void 0;
-  try {
-    const raw = JSON.stringify(args);
-    return raw.length > 160 ? `${raw.slice(0, 157)}...` : raw;
-  } catch {
-    return void 0;
-  }
-}
-function extractAssistantText(message) {
-  if (typeof message.content === "string") {
-    return message.content;
-  }
-  if (!Array.isArray(message.content)) {
-    return null;
-  }
-  const parts = [];
-  for (const block of message.content) {
-    if (typeof block === "object" && block !== null && block.type === "text" && typeof block.text === "string") {
-      parts.push(block.text);
-    }
-  }
-  return parts.length > 0 ? parts.join("") : null;
-}
-function mergeUsageIntoStats(existing, usage) {
-  return {
-    ...existing,
-    tokens: {
-      input: usage.input,
-      output: usage.output,
-      cacheRead: usage.cacheRead,
-      cacheWrite: usage.cacheWrite,
-      total: usage.totalTokens
-    },
-    cost: usage.cost?.total ?? existing?.cost
-  };
-}
-function mergeSessionStats(existing, stats) {
-  return {
-    ...existing,
-    sessionId: stats.sessionId ?? existing?.sessionId,
-    userMessages: stats.userMessages ?? existing?.userMessages,
-    assistantMessages: stats.assistantMessages ?? existing?.assistantMessages,
-    toolCalls: stats.toolCalls ?? existing?.toolCalls,
-    toolResults: stats.toolResults ?? existing?.toolResults,
-    totalMessages: stats.totalMessages ?? existing?.totalMessages,
-    tokens: stats.tokens ?? existing?.tokens,
-    cost: stats.cost ?? existing?.cost
-  };
-}
 var WorkerManager = class {
   store;
   worktrees;
   workers = /* @__PURE__ */ new Map();
   constructor(store) {
-    this.store = store ?? new StateStore();
+    this.store = store ?? openWakeupWriter();
     this.worktrees = new WorktreeManager(this.store.worktreesDir);
-    this.store.ensureWaiterStaged();
+    this.store.stageWaiter();
   }
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
   async dispatch(params) {
@@ -22407,7 +22982,6 @@ var WorkerManager = class {
       allocation = await this.worktrees.createWorktree(requestedCwd, taskId);
     }
     const workerCwd = allocation ? allocation.worktreePath : requestedCwd;
-    const now = (/* @__PURE__ */ new Date()).toISOString();
     let client;
     try {
       client = PiRpcClient.spawn({
@@ -22433,63 +23007,52 @@ var WorkerManager = class {
     }
     const worker = {
       client,
-      snapshot: {
+      task: initTask({
         taskId,
-        ...params.name ? { name: params.name } : {},
         cwd: workerCwd,
+        pid: client.pid,
+        name: params.name,
         ...allocation ? {
           workspaceCwd: requestedCwd,
           repoRoot: allocation.repoRoot,
           worktreePath: allocation.worktreePath,
           branch: allocation.branch
-        } : {},
-        status: "running",
-        pid: client.pid,
-        startedAt: now,
-        updatedAt: now,
-        seq: 0,
-        pendingUiRequest: null,
-        recentTools: [],
-        lastAssistantText: null,
-        error: null,
-        stats: null
-      },
-      textBlocks: /* @__PURE__ */ new Map(),
-      lastAssistantError: null,
-      settled: false,
+        } : {}
+      }),
       settledListeners: /* @__PURE__ */ new Set()
     };
     this.workers.set(taskId, worker);
-    this.persist(worker);
+    this.store.writeTask(worker.task.snapshot);
     client.on("event", (event) => {
-      this.handleWorkerEvent(worker, event);
+      this.applyStep(worker, stepTask(worker.task, { kind: "rpc_event", event }));
     });
     client.on("ui_request", (request) => {
-      this.handleWorkerUiRequest(worker, request);
+      this.applyStep(worker, stepTask(worker.task, { kind: "ui_request", request }));
     });
     client.on("stderr", () => {
       this.store.writeStderr(taskId, client.getStderr());
     });
     client.on("exit", (exitInfo) => {
-      this.handleWorkerExit(worker, exitInfo);
+      this.applyStep(worker, stepTask(worker.task, { kind: "worker_exit", exitInfo }));
     });
     const disposition = await this.sendPromptCommand(worker, params.prompt, {
       closeOnError: true
     });
+    const snap = worker.task.snapshot;
     return {
-      taskId,
-      ...worker.snapshot.name ? { name: worker.snapshot.name } : {},
-      status: worker.snapshot.status,
+      taskId: snap.taskId,
+      ...snap.name ? { name: snap.name } : {},
+      status: snap.status,
       disposition,
-      cwd: worker.snapshot.cwd,
-      ...worker.snapshot.workspaceCwd ? { workspaceCwd: worker.snapshot.workspaceCwd } : {},
-      ...worker.snapshot.repoRoot ? { repoRoot: worker.snapshot.repoRoot } : {},
-      ...worker.snapshot.worktreePath ? { worktreePath: worker.snapshot.worktreePath } : {},
-      ...worker.snapshot.branch ? { branch: worker.snapshot.branch } : {},
-      pid: worker.snapshot.pid,
-      startedAt: worker.snapshot.startedAt,
-      updatedAt: worker.snapshot.updatedAt,
-      waitCommand: this.store.buildWaitCommand(requestedCwd, [taskId])
+      cwd: snap.cwd,
+      ...snap.workspaceCwd ? { workspaceCwd: snap.workspaceCwd } : {},
+      ...snap.repoRoot ? { repoRoot: snap.repoRoot } : {},
+      ...snap.worktreePath ? { worktreePath: snap.worktreePath } : {},
+      ...snap.branch ? { branch: snap.branch } : {},
+      pid: snap.pid,
+      startedAt: snap.startedAt,
+      updatedAt: snap.updatedAt,
+      waitCommand: this.buildTaskWaitCommand(snap)
     };
   }
   /**
@@ -22497,145 +23060,100 @@ var WorkerManager = class {
    */
   async send(params) {
     const worker = this.requireActiveWorker(params.taskId, "send to task");
-    if (worker.snapshot.status === "needs_input") {
-      throw new Error(
-        `Cannot send message while task ${params.taskId} is awaiting extension UI input (needs_input); respond via pi_respond first.`
-      );
-    }
-    const waitCwd = worker.snapshot.workspaceCwd ?? worker.snapshot.cwd;
-    const waitCommand = this.store.buildWaitCommand(waitCwd, [params.taskId]);
-    if (!worker.settled && worker.snapshot.status === "running") {
-      const mode = params.mode ?? "follow_up";
+    const mode = params.mode ?? "follow_up";
+    let step = stepTask(worker.task, { kind: "send", mode });
+    if (step.effect?.type === "rpc_queued") {
       const response = await worker.client.sendCommand({
         type: mode,
         message: params.message
       });
       if (response.success) {
         const disposition2 = response.data?.disposition ?? "queued";
-        return {
-          taskId: params.taskId,
-          status: worker.snapshot.status,
-          command: mode,
-          disposition: disposition2,
-          cwd: worker.snapshot.cwd,
-          pid: worker.snapshot.pid,
-          updatedAt: worker.snapshot.updatedAt,
-          waitCommand
-        };
+        return this.buildSendResult(worker.task.snapshot, mode, disposition2);
       }
       if (worker.client.hasExited()) {
         throw new Error(`Pi rejected ${mode}: ${response.error}`);
       }
+      step = stepTask(worker.task, { kind: "send", mode, forceReopen: true });
     }
-    worker.settled = false;
-    worker.lastAssistantError = null;
-    worker.textBlocks.clear();
-    worker.snapshot.status = "running";
-    worker.snapshot.error = null;
-    this.persist(worker);
+    this.applyStep(worker, step);
     const disposition = await this.sendPromptCommand(worker, params.message, {
       closeOnError: false
     });
-    return {
-      taskId: params.taskId,
-      status: worker.snapshot.status,
-      command: "prompt",
-      disposition,
-      cwd: worker.snapshot.cwd,
-      pid: worker.snapshot.pid,
-      updatedAt: worker.snapshot.updatedAt,
-      waitCommand
-    };
+    return this.buildSendResult(worker.task.snapshot, "prompt", disposition);
   }
   /** Return single-task details or list tasks filtered by workspace `cwd`. */
   async status(params) {
+    const ownedTaskIds = new Set(this.workers.keys());
     if (params.taskId) {
-      const task = this.store.readTask(params.taskId);
+      const task = this.store.reconcileUnownedTask(params.taskId, ownedTaskIds);
       if (!task) {
         throw new Error(`Unknown taskId: ${params.taskId}`);
       }
       return this.enrichTaskStatus(task);
     }
-    const tasks = this.store.listTasks(params.cwd);
+    const tasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
     return {
       tasks: await Promise.all(tasks.map((task) => this.enrichTaskStatus(task)))
-    };
-  }
-  async enrichTaskStatus(task) {
-    const ref = extractWorktreeRef(task);
-    if (!ref) {
-      return task;
-    }
-    const summary = await this.worktrees.summarizeWorktree(ref);
-    return {
-      ...task,
-      ...summary
     };
   }
   /** Deliver a response to a pending blocking extension UI dialog and resume `running`. */
   async respond(params) {
     const worker = this.requireActiveWorker(params.taskId, "respond to task");
-    const pending = worker.snapshot.pendingUiRequest;
-    if (worker.snapshot.status !== "needs_input" || !pending) {
-      throw new Error(
-        `Task ${params.taskId} is not awaiting input (status: ${worker.snapshot.status})`
-      );
+    const step = stepTask(worker.task, {
+      kind: "respond",
+      requestId: params.requestId,
+      value: params.value,
+      confirmed: params.confirmed,
+      cancelled: params.cancelled
+    });
+    if (step.effect?.type !== "rpc_ui_response") {
+      throw new Error(`Unexpected lifecycle effect for respond on ${params.taskId}`);
     }
-    if (params.requestId !== void 0 && params.requestId !== pending.requestId) {
-      throw new Error(
-        `Request ID mismatch for task ${params.taskId}: expected '${pending.requestId}', got '${params.requestId}'`
-      );
-    }
-    const uiResponse = this.buildUiResponse(pending, params);
-    await worker.client.sendExtensionUiResponse(uiResponse);
-    worker.snapshot.pendingUiRequest = null;
-    worker.snapshot.status = "running";
-    this.persist(worker);
+    await worker.client.sendExtensionUiResponse(step.effect.response);
+    this.applyStep(worker, step);
     return {
-      taskId: worker.snapshot.taskId,
-      status: worker.snapshot.status,
-      waitCommand: this.store.buildWaitCommand(
-        worker.snapshot.workspaceCwd ?? worker.snapshot.cwd,
-        [worker.snapshot.taskId]
-      )
+      taskId: worker.task.snapshot.taskId,
+      status: worker.task.snapshot.status,
+      waitCommand: this.buildTaskWaitCommand(worker.task.snapshot)
     };
   }
   /**
    * Abort an active Delegation Task, optionally terminating the underlying Pi Worker subprocess.
    */
   async abort(params) {
-    const persisted = this.store.readTask(params.taskId);
+    const ownedTaskIds = new Set(this.workers.keys());
     const worker = this.workers.get(params.taskId);
+    const persisted = worker ? worker.task.snapshot : this.store.reconcileUnownedTask(params.taskId, ownedTaskIds);
     if (!worker && !persisted) {
       throw new Error(`Unknown taskId: ${params.taskId}`);
     }
     if (!worker || worker.client.hasExited()) {
-      const snapshot = worker?.snapshot ?? persisted;
+      const snapshot2 = worker?.task.snapshot ?? persisted;
       return {
         taskId: params.taskId,
-        status: snapshot.status,
-        aborted: snapshot.status === "aborted",
+        status: snapshot2.status,
+        aborted: snapshot2.status === "aborted",
         terminated: false,
         alive: false,
-        updatedAt: snapshot.updatedAt
+        updatedAt: snapshot2.updatedAt
       };
     }
     if (params.terminate) {
-      if (!worker.settled) {
-        this.markSettled(worker, "aborted", null);
-      }
+      this.applyStep(worker, stepTask(worker.task, { kind: "abort", terminate: true }));
+      const snapshot2 = worker.task.snapshot;
       await worker.client.close();
       this.workers.delete(params.taskId);
       return {
         taskId: params.taskId,
-        status: worker.snapshot.status,
-        aborted: worker.snapshot.status === "aborted",
+        status: snapshot2.status,
+        aborted: snapshot2.status === "aborted",
         terminated: true,
         alive: false,
-        updatedAt: worker.snapshot.updatedAt
+        updatedAt: snapshot2.updatedAt
       };
     }
-    if (!worker.settled) {
+    if (isActiveTaskStatus(worker.task.snapshot.status)) {
       const settledPromise = this.waitForWorkerSettled(worker, 2e3);
       const response = await worker.client.sendCommand({ type: "abort" });
       if (!response.success) {
@@ -22643,13 +23161,14 @@ var WorkerManager = class {
       }
       await settledPromise;
     }
+    const snapshot = worker.task.snapshot;
     return {
       taskId: params.taskId,
-      status: worker.snapshot.status,
-      aborted: worker.snapshot.status === "aborted",
+      status: snapshot.status,
+      aborted: snapshot.status === "aborted",
       terminated: false,
       alive: !worker.client.hasExited(),
-      updatedAt: worker.snapshot.updatedAt
+      updatedAt: snapshot.updatedAt
     };
   }
   /**
@@ -22657,34 +23176,37 @@ var WorkerManager = class {
    * and optionally remove associated git Worktrees and branches without auto-merging.
    */
   async cleanup(params = {}) {
+    const ownedTaskIds = new Set(this.workers.keys());
     if (params.taskId) {
-      const persisted = this.store.readTask(params.taskId);
       const worker = this.workers.get(params.taskId);
+      const persisted = worker ? worker.task.snapshot : this.store.reconcileUnownedTask(params.taskId, ownedTaskIds);
       if (!worker && !persisted) {
         throw new Error(`Unknown taskId: ${params.taskId}`);
       }
-      const snapshot = worker ? worker.snapshot : persisted;
+      const snapshot = worker ? worker.task.snapshot : persisted;
       const exited = worker ? await this.stopWorkerForCleanup(worker, params.force) : true;
-      const worktreeResult = await this.cleanupTaskWorktree(snapshot, params);
+      const latestSnapshot = worker ? worker.task.snapshot : snapshot;
+      const worktreeResult = await this.cleanupTaskWorktree(latestSnapshot, params);
       return {
-        cleaned: [this.buildCleanedEntry(snapshot, exited, worktreeResult)],
+        cleaned: [this.buildCleanedEntry(latestSnapshot, exited, worktreeResult)],
         skipped: []
       };
     }
-    const persistedTasks = this.store.listTasks(params.cwd);
+    const persistedTasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
     const cwdFilter = params.cwd ? path5.resolve(params.cwd) : null;
     const toClose = [];
     const skipped = [];
     const seenTaskIds = /* @__PURE__ */ new Set();
     for (const worker of this.workers.values()) {
-      if (cwdFilter && !matchesTaskCwd(worker.snapshot, cwdFilter)) {
+      const snapshot = worker.task.snapshot;
+      if (cwdFilter && !matchesTaskCwd(snapshot, cwdFilter)) {
         continue;
       }
-      seenTaskIds.add(worker.snapshot.taskId);
-      if (!worker.settled && !worker.client.hasExited() && !params.force) {
+      seenTaskIds.add(snapshot.taskId);
+      if (isActiveTaskStatus(snapshot.status) && !worker.client.hasExited() && !params.force) {
         skipped.push({
-          taskId: worker.snapshot.taskId,
-          status: worker.snapshot.status,
+          taskId: snapshot.taskId,
+          status: snapshot.status,
           reason: "Task is still active"
         });
         continue;
@@ -22695,7 +23217,7 @@ var WorkerManager = class {
     await Promise.all(
       toClose.map(async (worker) => {
         const exited = await this.stopWorkerForCleanup(worker, params.force);
-        await this.tryCleanupEntry(worker.snapshot, exited, params, cleaned, skipped);
+        await this.tryCleanupEntry(worker.task.snapshot, exited, params, cleaned, skipped);
       })
     );
     if (params.removeWorktree || params.deleteBranch) {
@@ -22710,18 +23232,52 @@ var WorkerManager = class {
     }
     return { cleaned, skipped };
   }
+  /** Gracefully terminate all active Pi Worker subprocesses. */
+  async shutdown() {
+    const closing = Array.from(this.workers.values()).map(
+      (w) => w.client.close().catch(() => {
+      })
+    );
+    await Promise.all(closing);
+  }
+  buildTaskWaitCommand(snapshot) {
+    return this.store.buildWaitCommand(snapshot.workspaceCwd ?? snapshot.cwd, [snapshot.taskId]);
+  }
+  buildSendResult(snapshot, command, disposition) {
+    return {
+      taskId: snapshot.taskId,
+      status: snapshot.status,
+      command,
+      disposition,
+      cwd: snapshot.cwd,
+      pid: snapshot.pid,
+      updatedAt: snapshot.updatedAt,
+      waitCommand: this.buildTaskWaitCommand(snapshot)
+    };
+  }
+  async enrichTaskStatus(task) {
+    const ref = extractWorktreeRef(task);
+    if (!ref) {
+      return task;
+    }
+    const summary = await this.worktrees.summarizeWorktree(ref);
+    return {
+      ...task,
+      ...summary
+    };
+  }
   async stopWorkerForCleanup(worker, force) {
-    const active = !worker.settled && !worker.client.hasExited();
+    const active = isActiveTaskStatus(worker.task.snapshot.status) && !worker.client.hasExited();
     if (active && !force) {
       throw new Error(
-        `Cannot clean up active task ${worker.snapshot.taskId} (status: ${worker.snapshot.status}); abort it first or pass force: true`
+        `Cannot clean up active task ${worker.task.snapshot.taskId} (status: ${worker.task.snapshot.status}); abort it first or pass force: true`
       );
     }
     if (active) {
-      this.markSettled(worker, "aborted", null);
+      this.applyStep(worker, stepTask(worker.task, { kind: "abort", terminate: true }));
     }
     await worker.client.close();
-    this.workers.delete(worker.snapshot.taskId);
+    this.workers.delete(worker.task.snapshot.taskId);
     return worker.client.hasExited();
   }
   buildCleanedEntry(snapshot, exited, worktreeResult) {
@@ -22759,190 +23315,22 @@ var WorkerManager = class {
       force: params.force
     });
   }
-  /** Gracefully terminate all active Pi Worker subprocesses. */
-  async shutdown() {
-    const closing = Array.from(this.workers.values()).map(
-      (w) => w.client.close().catch(() => {
-      })
-    );
-    await Promise.all(closing);
-  }
-  handleWorkerEvent(worker, event) {
-    switch (event.type) {
-      case "tool_execution_start": {
-        const startEvent = event;
-        const activity = {
-          toolCallId: startEvent.toolCallId,
-          toolName: startEvent.toolName,
-          argsSummary: summarizeArgs(startEvent.args),
-          status: "running"
-        };
-        worker.snapshot.recentTools.push(activity);
-        if (worker.snapshot.recentTools.length > MAX_RECENT_TOOLS) {
-          worker.snapshot.recentTools.shift();
-        }
-        this.persist(worker);
-        break;
+  applyStep(worker, step) {
+    worker.task = step.state;
+    if (step.persist) {
+      this.store.writeTask(worker.task.snapshot);
+    }
+    if (step.settledNow) {
+      for (const listener of worker.settledListeners) {
+        listener();
       }
-      case "tool_execution_end": {
-        const endEvent = event;
-        const entry = worker.snapshot.recentTools.find(
-          (t) => t.toolCallId === endEvent.toolCallId
-        );
-        if (entry) {
-          entry.status = endEvent.isError ? "error" : "completed";
-          if (typeof endEvent.durationMs === "number") {
-            entry.durationMs = endEvent.durationMs;
-          }
-          this.persist(worker);
-        }
-        break;
-      }
-      case "message_start": {
-        const msgEvent = event;
-        if (msgEvent.message?.role === "assistant") {
-          worker.textBlocks.clear();
-        }
-        break;
-      }
-      case "message_update": {
-        const updateEvent = event;
-        let changed = false;
-        if (updateEvent.usage) {
-          worker.snapshot.stats = mergeUsageIntoStats(
-            worker.snapshot.stats,
-            updateEvent.usage
-          );
-          changed = true;
-        }
-        const inner = updateEvent.assistantMessageEvent;
-        if (inner && typeof inner.contentIndex === "number") {
-          if (inner.type === "text_delta" && typeof inner.delta === "string") {
-            const prev = worker.textBlocks.get(inner.contentIndex) ?? "";
-            worker.textBlocks.set(inner.contentIndex, prev + inner.delta);
-            worker.snapshot.lastAssistantText = this.joinTextBlocks(worker.textBlocks);
-            changed = true;
-          } else if (inner.type === "text_end" && typeof inner.content === "string") {
-            worker.textBlocks.set(inner.contentIndex, inner.content);
-            worker.snapshot.lastAssistantText = this.joinTextBlocks(worker.textBlocks);
-            changed = true;
-          }
-        }
-        if (changed) {
-          this.persist(worker);
-        }
-        break;
-      }
-      case "message_end": {
-        const endEvent = event;
-        const msg = endEvent.message;
-        if (msg?.role === "assistant") {
-          const text = extractAssistantText(msg);
-          if (text !== null) {
-            worker.snapshot.lastAssistantText = text;
-          }
-          if (msg.usage) {
-            worker.snapshot.stats = mergeUsageIntoStats(
-              worker.snapshot.stats,
-              msg.usage
-            );
-          }
-          if (msg.stopReason === "error") {
-            worker.lastAssistantError = msg.errorMessage ?? "Assistant turn ended with error";
-          } else {
-            worker.lastAssistantError = null;
-          }
-          this.persist(worker);
-        }
-        break;
-      }
-      case "auto_retry_start": {
-        worker.lastAssistantError = null;
-        break;
-      }
-      case "auto_retry_end": {
-        const retryEnd = event;
-        if (retryEnd.success === false && retryEnd.finalError) {
-          worker.lastAssistantError = retryEnd.finalError;
-        }
-        break;
-      }
-      case "agent_settled": {
-        const settledEvent = event;
-        if (settledEvent.aborted) {
-          this.markSettled(worker, "aborted", null);
-        } else if (worker.lastAssistantError) {
-          this.markSettled(worker, "failed", worker.lastAssistantError);
-        } else {
-          this.markSettled(worker, "completed", null);
-        }
-        void this.enrichSettledStats(worker);
-        break;
-      }
-      default:
-        break;
+      worker.settledListeners.clear();
+    }
+    if (step.effect?.type === "fetch_session_stats") {
+      void this.enrichSettledStats(worker, step.effect.epoch);
     }
   }
-  handleWorkerUiRequest(worker, request) {
-    if (worker.settled || !isBlockingUiMethod(request.method)) {
-      return;
-    }
-    const pending = {
-      requestId: request.id,
-      method: request.method,
-      ...typeof request.title === "string" ? { title: request.title } : {},
-      ...typeof request.message === "string" ? { message: request.message } : {},
-      ...Array.isArray(request.options) ? { options: request.options.map((o) => String(o)) } : {},
-      ...typeof request.placeholder === "string" ? { placeholder: request.placeholder } : {},
-      ...typeof request.prefill === "string" ? { prefill: request.prefill } : {},
-      ...typeof request.timeout === "number" ? { timeout: request.timeout } : {},
-      requestedAt: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    worker.snapshot.pendingUiRequest = pending;
-    worker.snapshot.status = "needs_input";
-    this.persist(worker);
-  }
-  buildUiResponse(pending, params) {
-    if (params.cancelled === true) {
-      return {
-        type: "extension_ui_response",
-        id: pending.requestId,
-        cancelled: true
-      };
-    }
-    if (pending.method === "confirm") {
-      if (typeof params.confirmed !== "boolean") {
-        throw new Error(
-          `Pending 'confirm' dialog (${pending.requestId}) requires 'confirmed' boolean or 'cancelled: true'`
-        );
-      }
-      return {
-        type: "extension_ui_response",
-        id: pending.requestId,
-        confirmed: params.confirmed
-      };
-    }
-    if (typeof params.value !== "string") {
-      throw new Error(
-        `Pending '${pending.method}' dialog (${pending.requestId}) requires 'value' string or 'cancelled: true'`
-      );
-    }
-    return {
-      type: "extension_ui_response",
-      id: pending.requestId,
-      value: params.value
-    };
-  }
-  handleWorkerExit(worker, exitInfo) {
-    if (worker.settled) {
-      return;
-    }
-    const exitDetail = exitInfo.signal ? `signal ${exitInfo.signal}` : `exit code ${exitInfo.code ?? "unknown"}`;
-    const stderrSnippet = exitInfo.stderr.trim();
-    const error2 = stderrSnippet ? `Pi Worker exited unexpectedly (${exitDetail}): ${stderrSnippet}` : `Pi Worker exited unexpectedly (${exitDetail})`;
-    this.markSettled(worker, "failed", error2);
-  }
-  async enrichSettledStats(worker) {
+  async enrichSettledStats(worker, epoch) {
     if (worker.client.hasExited()) {
       return;
     }
@@ -22952,17 +23340,17 @@ var WorkerManager = class {
         2e3
       );
       if (statsRes.success && statsRes.command === "get_session_stats") {
-        worker.snapshot.stats = mergeSessionStats(
-          worker.snapshot.stats,
-          statsRes.data
+        this.applyStep(
+          worker,
+          stepTask(worker.task, {
+            kind: "session_stats",
+            stats: statsRes.data,
+            epoch
+          })
         );
-        this.persist(worker);
       }
     } catch {
     }
-  }
-  joinTextBlocks(blocks) {
-    return Array.from(blocks.entries()).sort(([a], [b]) => a - b).map(([, text]) => text).join("");
   }
   async sendPromptCommand(worker, message, options) {
     let response;
@@ -22989,34 +23377,25 @@ var WorkerManager = class {
       );
     }
     const disposition = response.data?.disposition ?? "started";
-    if (disposition === "handled" && !worker.settled) {
-      this.markSettled(worker, "completed", null);
-    }
+    this.applyStep(
+      worker,
+      stepTask(worker.task, { kind: "prompt_outcome", outcome: disposition })
+    );
     return disposition;
   }
   async failPromptCommand(worker, errorDetail, closeOnError, prefix) {
-    if (!worker.settled) {
-      this.markSettled(worker, "failed", errorDetail);
-    }
+    this.applyStep(
+      worker,
+      stepTask(worker.task, { kind: "prompt_outcome", outcome: { error: errorDetail } })
+    );
     if (closeOnError) {
       await worker.client.close().catch(() => {
       });
     }
     throw new Error(`${prefix}: ${errorDetail}`);
   }
-  markSettled(worker, status, error2) {
-    worker.settled = true;
-    worker.snapshot.pendingUiRequest = null;
-    worker.snapshot.status = status;
-    worker.snapshot.error = error2;
-    this.persist(worker);
-    for (const listener of worker.settledListeners) {
-      listener();
-    }
-    worker.settledListeners.clear();
-  }
   waitForWorkerSettled(worker, timeoutMs) {
-    if (worker.settled) {
+    if (!isActiveTaskStatus(worker.task.snapshot.status)) {
       return Promise.resolve();
     }
     return new Promise((resolve) => {
@@ -23031,9 +23410,9 @@ var WorkerManager = class {
     });
   }
   requireActiveWorker(taskId, action) {
-    const persisted = this.store.readTask(taskId);
     const worker = this.workers.get(taskId);
     if (!worker) {
+      const persisted = this.store.reconcileUnownedTask(taskId, /* @__PURE__ */ new Set());
       if (!persisted) {
         throw new Error(`Unknown taskId: ${taskId}`);
       }
@@ -23046,15 +23425,10 @@ var WorkerManager = class {
       const stderr = exitInfo?.stderr.trim();
       const detail = stderr ? `: ${stderr}` : "";
       throw new Error(
-        `Cannot ${action} ${taskId}: Pi Worker process is not running (status: ${worker.snapshot.status})${detail}`
+        `Cannot ${action} ${taskId}: Pi Worker process is not running (status: ${worker.task.snapshot.status})${detail}`
       );
     }
     return worker;
-  }
-  persist(worker) {
-    worker.snapshot.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
-    worker.snapshot.seq += 1;
-    this.store.writeTask(worker.snapshot);
   }
 };
 

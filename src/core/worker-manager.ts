@@ -2,34 +2,34 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { PiRpcClient, type PiExitInfo } from "../rpc/pi-rpc-client.ts";
-import {
-  isBlockingUiMethod,
-  type AgentMessageLike,
-  type PromptDisposition,
-  type QueuedInputDisposition,
-  type RpcEvent,
-  type RpcExtensionUIRequest,
-  type RpcExtensionUIResponse,
-  type RpcSessionStats,
-  type RpcUsage,
-  type ThinkingLevel,
+import type {
+  PromptDisposition,
+  QueuedInputDisposition,
+  RpcEvent,
+  RpcExtensionUIRequest,
+  RpcSessionStats,
+  ThinkingLevel,
 } from "../rpc/rpc-types.ts";
 import {
-  StateStore,
-  matchesTaskCwd,
-  type PendingUiRequest,
+  initTask,
+  isActiveTaskStatus,
+  stepTask,
+  type SendMode,
   type TaskSnapshot,
-  type TaskStats,
-  type ToolActivity,
-} from "./state-store.ts";
+  type TaskState,
+  type TaskStepResult,
+} from "./task-lifecycle.ts";
+import {
+  matchesTaskCwd,
+  openWakeupWriter,
+  type WakeupWriter,
+} from "./wakeup.ts";
 import {
   WorktreeManager,
   type WorktreeAllocation,
   type WorktreeRef,
   type WorktreeSummary,
 } from "./worktree-manager.ts";
-
-const MAX_RECENT_TOOLS = 20;
 
 export interface DispatchParams {
   prompt: string;
@@ -76,7 +76,7 @@ export interface RespondResult {
   waitCommand: string;
 }
 
-export type SendMode = "follow_up" | "steer";
+export type { SendMode };
 
 export interface SendParams {
   taskId: string;
@@ -135,10 +135,7 @@ export interface CleanupResult {
 
 interface ManagedWorker {
   client: PiRpcClient;
-  snapshot: TaskSnapshot;
-  textBlocks: Map<number, string>;
-  lastAssistantError: string | null;
-  settled: boolean;
+  task: TaskState;
   settledListeners: Set<() => void>;
 }
 
@@ -153,83 +150,18 @@ function extractWorktreeRef(snapshot: TaskSnapshot): WorktreeRef | null {
   };
 }
 
-function summarizeArgs(args: unknown): string | undefined {
-  if (args === undefined || args === null) return undefined;
-  try {
-    const raw = JSON.stringify(args);
-    return raw.length > 160 ? `${raw.slice(0, 157)}...` : raw;
-  } catch {
-    return undefined;
-  }
-}
-
-function extractAssistantText(message: AgentMessageLike): string | null {
-  if (typeof message.content === "string") {
-    return message.content;
-  }
-  if (!Array.isArray(message.content)) {
-    return null;
-  }
-  const parts: string[] = [];
-  for (const block of message.content) {
-    if (
-      typeof block === "object" &&
-      block !== null &&
-      (block as { type?: unknown }).type === "text" &&
-      typeof (block as { text?: unknown }).text === "string"
-    ) {
-      parts.push((block as { text: string }).text);
-    }
-  }
-  return parts.length > 0 ? parts.join("") : null;
-}
-
-function mergeUsageIntoStats(
-  existing: TaskStats | null,
-  usage: RpcUsage,
-): TaskStats {
-  return {
-    ...existing,
-    tokens: {
-      input: usage.input,
-      output: usage.output,
-      cacheRead: usage.cacheRead,
-      cacheWrite: usage.cacheWrite,
-      total: usage.totalTokens,
-    },
-    cost: usage.cost?.total ?? existing?.cost,
-  };
-}
-
-function mergeSessionStats(
-  existing: TaskStats | null,
-  stats: RpcSessionStats,
-): TaskStats {
-  return {
-    ...existing,
-    sessionId: stats.sessionId ?? existing?.sessionId,
-    userMessages: stats.userMessages ?? existing?.userMessages,
-    assistantMessages: stats.assistantMessages ?? existing?.assistantMessages,
-    toolCalls: stats.toolCalls ?? existing?.toolCalls,
-    toolResults: stats.toolResults ?? existing?.toolResults,
-    totalMessages: stats.totalMessages ?? existing?.totalMessages,
-    tokens: stats.tokens ?? existing?.tokens,
-    cost: stats.cost ?? existing?.cost,
-  };
-}
-
 /**
  * Coordinates Delegation Tasks and their underlying stateful Pi Worker subprocesses.
  */
 export class WorkerManager {
-  readonly store: StateStore;
+  readonly store: WakeupWriter;
   readonly worktrees: WorktreeManager;
   private readonly workers = new Map<string, ManagedWorker>();
 
-  constructor(store?: StateStore) {
-    this.store = store ?? new StateStore();
+  constructor(store?: WakeupWriter) {
+    this.store = store ?? openWakeupWriter();
     this.worktrees = new WorktreeManager(this.store.worktreesDir);
-    this.store.ensureWaiterStaged();
+    this.store.stageWaiter();
   }
 
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
@@ -246,8 +178,6 @@ export class WorkerManager {
     }
 
     const workerCwd = allocation ? allocation.worktreePath : requestedCwd;
-    const now = new Date().toISOString();
-
     let client: PiRpcClient;
     try {
       client = PiRpcClient.spawn({
@@ -275,10 +205,11 @@ export class WorkerManager {
 
     const worker: ManagedWorker = {
       client,
-      snapshot: {
+      task: initTask({
         taskId,
-        ...(params.name ? { name: params.name } : {}),
         cwd: workerCwd,
+        pid: client.pid,
+        name: params.name,
         ...(allocation
           ? {
               workspaceCwd: requestedCwd,
@@ -287,32 +218,19 @@ export class WorkerManager {
               branch: allocation.branch,
             }
           : {}),
-        status: "running",
-        pid: client.pid,
-        startedAt: now,
-        updatedAt: now,
-        seq: 0,
-        pendingUiRequest: null,
-        recentTools: [],
-        lastAssistantText: null,
-        error: null,
-        stats: null,
-      },
-      textBlocks: new Map(),
-      lastAssistantError: null,
-      settled: false,
+      }),
       settledListeners: new Set(),
     };
 
     this.workers.set(taskId, worker);
-    this.persist(worker);
+    this.store.writeTask(worker.task.snapshot);
 
     client.on("event", (event: RpcEvent) => {
-      this.handleWorkerEvent(worker, event);
+      this.applyStep(worker, stepTask(worker.task, { kind: "rpc_event", event }));
     });
 
     client.on("ui_request", (request: RpcExtensionUIRequest) => {
-      this.handleWorkerUiRequest(worker, request);
+      this.applyStep(worker, stepTask(worker.task, { kind: "ui_request", request }));
     });
 
     client.on("stderr", () => {
@@ -320,27 +238,28 @@ export class WorkerManager {
     });
 
     client.on("exit", (exitInfo: PiExitInfo) => {
-      this.handleWorkerExit(worker, exitInfo);
+      this.applyStep(worker, stepTask(worker.task, { kind: "worker_exit", exitInfo }));
     });
 
     const disposition = await this.sendPromptCommand(worker, params.prompt, {
       closeOnError: true,
     });
 
+    const snap = worker.task.snapshot;
     return {
-      taskId,
-      ...(worker.snapshot.name ? { name: worker.snapshot.name } : {}),
-      status: worker.snapshot.status,
+      taskId: snap.taskId,
+      ...(snap.name ? { name: snap.name } : {}),
+      status: snap.status,
       disposition,
-      cwd: worker.snapshot.cwd,
-      ...(worker.snapshot.workspaceCwd ? { workspaceCwd: worker.snapshot.workspaceCwd } : {}),
-      ...(worker.snapshot.repoRoot ? { repoRoot: worker.snapshot.repoRoot } : {}),
-      ...(worker.snapshot.worktreePath ? { worktreePath: worker.snapshot.worktreePath } : {}),
-      ...(worker.snapshot.branch ? { branch: worker.snapshot.branch } : {}),
-      pid: worker.snapshot.pid,
-      startedAt: worker.snapshot.startedAt,
-      updatedAt: worker.snapshot.updatedAt,
-      waitCommand: this.store.buildWaitCommand(requestedCwd, [taskId]),
+      cwd: snap.cwd,
+      ...(snap.workspaceCwd ? { workspaceCwd: snap.workspaceCwd } : {}),
+      ...(snap.repoRoot ? { repoRoot: snap.repoRoot } : {}),
+      ...(snap.worktreePath ? { worktreePath: snap.worktreePath } : {}),
+      ...(snap.branch ? { branch: snap.branch } : {}),
+      pid: snap.pid,
+      startedAt: snap.startedAt,
+      updatedAt: snap.updatedAt,
+      waitCommand: this.buildTaskWaitCommand(snap),
     };
   }
 
@@ -349,17 +268,10 @@ export class WorkerManager {
    */
   async send(params: SendParams): Promise<SendResult> {
     const worker = this.requireActiveWorker(params.taskId, "send to task");
-    if (worker.snapshot.status === "needs_input") {
-      throw new Error(
-        `Cannot send message while task ${params.taskId} is awaiting extension UI input (needs_input); respond via pi_respond first.`,
-      );
-    }
+    const mode: SendMode = params.mode ?? "follow_up";
+    let step = stepTask(worker.task, { kind: "send", mode });
 
-    const waitCwd = worker.snapshot.workspaceCwd ?? worker.snapshot.cwd;
-    const waitCommand = this.store.buildWaitCommand(waitCwd, [params.taskId]);
-
-    if (!worker.settled && worker.snapshot.status === "running") {
-      const mode: SendMode = params.mode ?? "follow_up";
+    if (step.effect?.type === "rpc_queued") {
       const response = await worker.client.sendCommand({
         type: mode,
         message: params.message,
@@ -369,45 +281,22 @@ export class WorkerManager {
         const disposition =
           (response.data as { disposition?: QueuedInputDisposition } | undefined)
             ?.disposition ?? "queued";
-        return {
-          taskId: params.taskId,
-          status: worker.snapshot.status,
-          command: mode,
-          disposition,
-          cwd: worker.snapshot.cwd,
-          pid: worker.snapshot.pid,
-          updatedAt: worker.snapshot.updatedAt,
-          waitCommand,
-        };
+        return this.buildSendResult(worker.task.snapshot, mode, disposition);
       }
 
       if (worker.client.hasExited()) {
         throw new Error(`Pi rejected ${mode}: ${response.error}`);
       }
       // Worker settled right before steer/follow_up arrived; fall back safely to prompt.
+      step = stepTask(worker.task, { kind: "send", mode, forceReopen: true });
     }
 
-    worker.settled = false;
-    worker.lastAssistantError = null;
-    worker.textBlocks.clear();
-    worker.snapshot.status = "running";
-    worker.snapshot.error = null;
-    this.persist(worker);
-
+    this.applyStep(worker, step);
     const disposition = await this.sendPromptCommand(worker, params.message, {
       closeOnError: false,
     });
 
-    return {
-      taskId: params.taskId,
-      status: worker.snapshot.status,
-      command: "prompt",
-      disposition,
-      cwd: worker.snapshot.cwd,
-      pid: worker.snapshot.pid,
-      updatedAt: worker.snapshot.updatedAt,
-      waitCommand,
-    };
+    return this.buildSendResult(worker.task.snapshot, "prompt", disposition);
   }
 
   /** Return single-task details or list tasks filtered by workspace `cwd`. */
@@ -415,62 +304,41 @@ export class WorkerManager {
     taskId?: string;
     cwd?: string;
   }): Promise<TaskStatusResult | { tasks: TaskStatusResult[] }> {
+    const ownedTaskIds = new Set(this.workers.keys());
     if (params.taskId) {
-      const task = this.store.readTask(params.taskId);
+      const task = this.store.reconcileUnownedTask(params.taskId, ownedTaskIds);
       if (!task) {
         throw new Error(`Unknown taskId: ${params.taskId}`);
       }
       return this.enrichTaskStatus(task);
     }
-    const tasks = this.store.listTasks(params.cwd);
+    const tasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
     return {
       tasks: await Promise.all(tasks.map((task) => this.enrichTaskStatus(task))),
-    };
-  }
-
-  private async enrichTaskStatus(task: TaskSnapshot): Promise<TaskStatusResult> {
-    const ref = extractWorktreeRef(task);
-    if (!ref) {
-      return task;
-    }
-    const summary = await this.worktrees.summarizeWorktree(ref);
-    return {
-      ...task,
-      ...summary,
     };
   }
 
   /** Deliver a response to a pending blocking extension UI dialog and resume `running`. */
   async respond(params: RespondParams): Promise<RespondResult> {
     const worker = this.requireActiveWorker(params.taskId, "respond to task");
-
-    const pending = worker.snapshot.pendingUiRequest;
-    if (worker.snapshot.status !== "needs_input" || !pending) {
-      throw new Error(
-        `Task ${params.taskId} is not awaiting input (status: ${worker.snapshot.status})`,
-      );
+    const step = stepTask(worker.task, {
+      kind: "respond",
+      requestId: params.requestId,
+      value: params.value,
+      confirmed: params.confirmed,
+      cancelled: params.cancelled,
+    });
+    if (step.effect?.type !== "rpc_ui_response") {
+      throw new Error(`Unexpected lifecycle effect for respond on ${params.taskId}`);
     }
 
-    if (params.requestId !== undefined && params.requestId !== pending.requestId) {
-      throw new Error(
-        `Request ID mismatch for task ${params.taskId}: expected '${pending.requestId}', got '${params.requestId}'`,
-      );
-    }
-
-    const uiResponse = this.buildUiResponse(pending, params);
-    await worker.client.sendExtensionUiResponse(uiResponse);
-
-    worker.snapshot.pendingUiRequest = null;
-    worker.snapshot.status = "running";
-    this.persist(worker);
+    await worker.client.sendExtensionUiResponse(step.effect.response);
+    this.applyStep(worker, step);
 
     return {
-      taskId: worker.snapshot.taskId,
-      status: worker.snapshot.status,
-      waitCommand: this.store.buildWaitCommand(
-        worker.snapshot.workspaceCwd ?? worker.snapshot.cwd,
-        [worker.snapshot.taskId],
-      ),
+      taskId: worker.task.snapshot.taskId,
+      status: worker.task.snapshot.status,
+      waitCommand: this.buildTaskWaitCommand(worker.task.snapshot),
     };
   }
 
@@ -478,14 +346,18 @@ export class WorkerManager {
    * Abort an active Delegation Task, optionally terminating the underlying Pi Worker subprocess.
    */
   async abort(params: AbortParams): Promise<AbortResult> {
-    const persisted = this.store.readTask(params.taskId);
+    const ownedTaskIds = new Set(this.workers.keys());
     const worker = this.workers.get(params.taskId);
+    const persisted = worker
+      ? worker.task.snapshot
+      : this.store.reconcileUnownedTask(params.taskId, ownedTaskIds);
+
     if (!worker && !persisted) {
       throw new Error(`Unknown taskId: ${params.taskId}`);
     }
 
     if (!worker || worker.client.hasExited()) {
-      const snapshot = worker?.snapshot ?? persisted!;
+      const snapshot = worker?.task.snapshot ?? persisted!;
       return {
         taskId: params.taskId,
         status: snapshot.status,
@@ -497,22 +369,21 @@ export class WorkerManager {
     }
 
     if (params.terminate) {
-      if (!worker.settled) {
-        this.markSettled(worker, "aborted", null);
-      }
+      this.applyStep(worker, stepTask(worker.task, { kind: "abort", terminate: true }));
+      const snapshot = worker.task.snapshot;
       await worker.client.close();
       this.workers.delete(params.taskId);
       return {
         taskId: params.taskId,
-        status: worker.snapshot.status,
-        aborted: worker.snapshot.status === "aborted",
+        status: snapshot.status,
+        aborted: snapshot.status === "aborted",
         terminated: true,
         alive: false,
-        updatedAt: worker.snapshot.updatedAt,
+        updatedAt: snapshot.updatedAt,
       };
     }
 
-    if (!worker.settled) {
+    if (isActiveTaskStatus(worker.task.snapshot.status)) {
       const settledPromise = this.waitForWorkerSettled(worker, 2_000);
       const response = await worker.client.sendCommand({ type: "abort" });
       if (!response.success) {
@@ -521,13 +392,14 @@ export class WorkerManager {
       await settledPromise;
     }
 
+    const snapshot = worker.task.snapshot;
     return {
       taskId: params.taskId,
-      status: worker.snapshot.status,
-      aborted: worker.snapshot.status === "aborted",
+      status: snapshot.status,
+      aborted: snapshot.status === "aborted",
       terminated: false,
       alive: !worker.client.hasExited(),
-      updatedAt: worker.snapshot.updatedAt,
+      updatedAt: snapshot.updatedAt,
     };
   }
 
@@ -536,39 +408,42 @@ export class WorkerManager {
    * and optionally remove associated git Worktrees and branches without auto-merging.
    */
   async cleanup(params: CleanupParams = {}): Promise<CleanupResult> {
+    const ownedTaskIds = new Set(this.workers.keys());
     if (params.taskId) {
-      const persisted = this.store.readTask(params.taskId);
       const worker = this.workers.get(params.taskId);
+      const persisted = worker
+        ? worker.task.snapshot
+        : this.store.reconcileUnownedTask(params.taskId, ownedTaskIds);
       if (!worker && !persisted) {
         throw new Error(`Unknown taskId: ${params.taskId}`);
       }
 
-      const snapshot = worker ? worker.snapshot : persisted!;
+      const snapshot = worker ? worker.task.snapshot : persisted!;
       const exited = worker ? await this.stopWorkerForCleanup(worker, params.force) : true;
-      const worktreeResult = await this.cleanupTaskWorktree(snapshot, params);
+      const latestSnapshot = worker ? worker.task.snapshot : snapshot;
+      const worktreeResult = await this.cleanupTaskWorktree(latestSnapshot, params);
       return {
-        cleaned: [this.buildCleanedEntry(snapshot, exited, worktreeResult)],
+        cleaned: [this.buildCleanedEntry(latestSnapshot, exited, worktreeResult)],
         skipped: [],
       };
     }
 
-    // Reconcile any stale persisted PIDs matching the workspace filter.
-    const persistedTasks = this.store.listTasks(params.cwd);
-
+    const persistedTasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
     const cwdFilter = params.cwd ? path.resolve(params.cwd) : null;
     const toClose: ManagedWorker[] = [];
     const skipped: CleanupResult["skipped"] = [];
     const seenTaskIds = new Set<string>();
 
     for (const worker of this.workers.values()) {
-      if (cwdFilter && !matchesTaskCwd(worker.snapshot, cwdFilter)) {
+      const snapshot = worker.task.snapshot;
+      if (cwdFilter && !matchesTaskCwd(snapshot, cwdFilter)) {
         continue;
       }
-      seenTaskIds.add(worker.snapshot.taskId);
-      if (!worker.settled && !worker.client.hasExited() && !params.force) {
+      seenTaskIds.add(snapshot.taskId);
+      if (isActiveTaskStatus(snapshot.status) && !worker.client.hasExited() && !params.force) {
         skipped.push({
-          taskId: worker.snapshot.taskId,
-          status: worker.snapshot.status,
+          taskId: snapshot.taskId,
+          status: snapshot.status,
           reason: "Task is still active",
         });
         continue;
@@ -581,7 +456,7 @@ export class WorkerManager {
     await Promise.all(
       toClose.map(async (worker) => {
         const exited = await this.stopWorkerForCleanup(worker, params.force);
-        await this.tryCleanupEntry(worker.snapshot, exited, params, cleaned, skipped);
+        await this.tryCleanupEntry(worker.task.snapshot, exited, params, cleaned, skipped);
       }),
     );
 
@@ -602,21 +477,63 @@ export class WorkerManager {
     return { cleaned, skipped };
   }
 
+  /** Gracefully terminate all active Pi Worker subprocesses. */
+  async shutdown(): Promise<void> {
+    const closing = Array.from(this.workers.values()).map((w) =>
+      w.client.close().catch(() => {}),
+    );
+    await Promise.all(closing);
+  }
+
+  private buildTaskWaitCommand(snapshot: TaskSnapshot): string {
+    return this.store.buildWaitCommand(snapshot.workspaceCwd ?? snapshot.cwd, [snapshot.taskId]);
+  }
+
+  private buildSendResult(
+    snapshot: TaskSnapshot,
+    command: "prompt" | SendMode,
+    disposition: PromptDisposition | QueuedInputDisposition,
+  ): SendResult {
+    return {
+      taskId: snapshot.taskId,
+      status: snapshot.status,
+      command,
+      disposition,
+      cwd: snapshot.cwd,
+      pid: snapshot.pid,
+      updatedAt: snapshot.updatedAt,
+      waitCommand: this.buildTaskWaitCommand(snapshot),
+    };
+  }
+
+  private async enrichTaskStatus(task: TaskSnapshot): Promise<TaskStatusResult> {
+    const ref = extractWorktreeRef(task);
+    if (!ref) {
+      return task;
+    }
+    const summary = await this.worktrees.summarizeWorktree(ref);
+    return {
+      ...task,
+      ...summary,
+    };
+  }
+
   private async stopWorkerForCleanup(
     worker: ManagedWorker,
     force?: boolean,
   ): Promise<boolean> {
-    const active = !worker.settled && !worker.client.hasExited();
+    const active =
+      isActiveTaskStatus(worker.task.snapshot.status) && !worker.client.hasExited();
     if (active && !force) {
       throw new Error(
-        `Cannot clean up active task ${worker.snapshot.taskId} (status: ${worker.snapshot.status}); abort it first or pass force: true`,
+        `Cannot clean up active task ${worker.task.snapshot.taskId} (status: ${worker.task.snapshot.status}); abort it first or pass force: true`,
       );
     }
     if (active) {
-      this.markSettled(worker, "aborted", null);
+      this.applyStep(worker, stepTask(worker.task, { kind: "abort", terminate: true }));
     }
     await worker.client.close();
-    this.workers.delete(worker.snapshot.taskId);
+    this.workers.delete(worker.task.snapshot.taskId);
     return worker.client.hasExited();
   }
 
@@ -671,223 +588,23 @@ export class WorkerManager {
     });
   }
 
-  /** Gracefully terminate all active Pi Worker subprocesses. */
-  async shutdown(): Promise<void> {
-    const closing = Array.from(this.workers.values()).map((w) =>
-      w.client.close().catch(() => {}),
-    );
-    await Promise.all(closing);
-  }
-
-  private handleWorkerEvent(worker: ManagedWorker, event: RpcEvent): void {
-    switch (event.type) {
-      case "tool_execution_start": {
-        const startEvent = event as Extract<RpcEvent, { type: "tool_execution_start" }>;
-        const activity: ToolActivity = {
-          toolCallId: startEvent.toolCallId,
-          toolName: startEvent.toolName,
-          argsSummary: summarizeArgs(startEvent.args),
-          status: "running",
-        };
-        worker.snapshot.recentTools.push(activity);
-        if (worker.snapshot.recentTools.length > MAX_RECENT_TOOLS) {
-          worker.snapshot.recentTools.shift();
-        }
-        this.persist(worker);
-        break;
+  private applyStep(worker: ManagedWorker, step: TaskStepResult): void {
+    worker.task = step.state;
+    if (step.persist) {
+      this.store.writeTask(worker.task.snapshot);
+    }
+    if (step.settledNow) {
+      for (const listener of worker.settledListeners) {
+        listener();
       }
-
-      case "tool_execution_end": {
-        const endEvent = event as Extract<RpcEvent, { type: "tool_execution_end" }>;
-        const entry = worker.snapshot.recentTools.find(
-          (t) => t.toolCallId === endEvent.toolCallId,
-        );
-        if (entry) {
-          entry.status = endEvent.isError ? "error" : "completed";
-          if (typeof endEvent.durationMs === "number") {
-            entry.durationMs = endEvent.durationMs;
-          }
-          this.persist(worker);
-        }
-        break;
-      }
-
-      case "message_start": {
-        const msgEvent = event as Extract<RpcEvent, { type: "message_start" }>;
-        if (msgEvent.message?.role === "assistant") {
-          worker.textBlocks.clear();
-        }
-        break;
-      }
-
-      case "message_update": {
-        const updateEvent = event as Extract<RpcEvent, { type: "message_update" }>;
-        let changed = false;
-        if (updateEvent.usage) {
-          worker.snapshot.stats = mergeUsageIntoStats(
-            worker.snapshot.stats,
-            updateEvent.usage,
-          );
-          changed = true;
-        }
-        const inner = updateEvent.assistantMessageEvent;
-        if (inner && typeof inner.contentIndex === "number") {
-          if (inner.type === "text_delta" && typeof inner.delta === "string") {
-            const prev = worker.textBlocks.get(inner.contentIndex) ?? "";
-            worker.textBlocks.set(inner.contentIndex, prev + inner.delta);
-            worker.snapshot.lastAssistantText = this.joinTextBlocks(worker.textBlocks);
-            changed = true;
-          } else if (inner.type === "text_end" && typeof inner.content === "string") {
-            worker.textBlocks.set(inner.contentIndex, inner.content);
-            worker.snapshot.lastAssistantText = this.joinTextBlocks(worker.textBlocks);
-            changed = true;
-          }
-        }
-        if (changed) {
-          this.persist(worker);
-        }
-        break;
-      }
-
-      case "message_end": {
-        const endEvent = event as Extract<RpcEvent, { type: "message_end" }>;
-        const msg = endEvent.message;
-        if (msg?.role === "assistant") {
-          const text = extractAssistantText(msg);
-          if (text !== null) {
-            worker.snapshot.lastAssistantText = text;
-          }
-          if (msg.usage) {
-            worker.snapshot.stats = mergeUsageIntoStats(
-              worker.snapshot.stats,
-              msg.usage,
-            );
-          }
-          if (msg.stopReason === "error") {
-            worker.lastAssistantError =
-              msg.errorMessage ?? "Assistant turn ended with error";
-          } else {
-            worker.lastAssistantError = null;
-          }
-          this.persist(worker);
-        }
-        break;
-      }
-
-      case "auto_retry_start": {
-        worker.lastAssistantError = null;
-        break;
-      }
-
-      case "auto_retry_end": {
-        const retryEnd = event as Extract<RpcEvent, { type: "auto_retry_end" }>;
-        if (retryEnd.success === false && retryEnd.finalError) {
-          worker.lastAssistantError = retryEnd.finalError;
-        }
-        break;
-      }
-
-      case "agent_settled": {
-        const settledEvent = event as Extract<RpcEvent, { type: "agent_settled" }>;
-        if (settledEvent.aborted) {
-          this.markSettled(worker, "aborted", null);
-        } else if (worker.lastAssistantError) {
-          this.markSettled(worker, "failed", worker.lastAssistantError);
-        } else {
-          this.markSettled(worker, "completed", null);
-        }
-        void this.enrichSettledStats(worker);
-        break;
-      }
-
-      default:
-        break;
+      worker.settledListeners.clear();
+    }
+    if (step.effect?.type === "fetch_session_stats") {
+      void this.enrichSettledStats(worker, step.effect.epoch);
     }
   }
 
-  private handleWorkerUiRequest(
-    worker: ManagedWorker,
-    request: RpcExtensionUIRequest,
-  ): void {
-    if (worker.settled || !isBlockingUiMethod(request.method)) {
-      // Fire-and-forget methods (notify, setStatus, setWidget, setTitle, set_editor_text)
-      // never block execution or transition to needs_input.
-      return;
-    }
-
-    const pending: PendingUiRequest = {
-      requestId: request.id,
-      method: request.method,
-      ...(typeof request.title === "string" ? { title: request.title } : {}),
-      ...(typeof request.message === "string" ? { message: request.message } : {}),
-      ...(Array.isArray(request.options)
-        ? { options: request.options.map((o) => String(o)) }
-        : {}),
-      ...(typeof request.placeholder === "string"
-        ? { placeholder: request.placeholder }
-        : {}),
-      ...(typeof request.prefill === "string" ? { prefill: request.prefill } : {}),
-      ...(typeof request.timeout === "number" ? { timeout: request.timeout } : {}),
-      requestedAt: new Date().toISOString(),
-    };
-
-    worker.snapshot.pendingUiRequest = pending;
-    worker.snapshot.status = "needs_input";
-    this.persist(worker);
-  }
-
-  private buildUiResponse(
-    pending: PendingUiRequest,
-    params: RespondParams,
-  ): RpcExtensionUIResponse {
-    if (params.cancelled === true) {
-      return {
-        type: "extension_ui_response",
-        id: pending.requestId,
-        cancelled: true,
-      };
-    }
-
-    if (pending.method === "confirm") {
-      if (typeof params.confirmed !== "boolean") {
-        throw new Error(
-          `Pending 'confirm' dialog (${pending.requestId}) requires 'confirmed' boolean or 'cancelled: true'`,
-        );
-      }
-      return {
-        type: "extension_ui_response",
-        id: pending.requestId,
-        confirmed: params.confirmed,
-      };
-    }
-
-    if (typeof params.value !== "string") {
-      throw new Error(
-        `Pending '${pending.method}' dialog (${pending.requestId}) requires 'value' string or 'cancelled: true'`,
-      );
-    }
-    return {
-      type: "extension_ui_response",
-      id: pending.requestId,
-      value: params.value,
-    };
-  }
-
-  private handleWorkerExit(worker: ManagedWorker, exitInfo: PiExitInfo): void {
-    if (worker.settled) {
-      return;
-    }
-    const exitDetail = exitInfo.signal
-      ? `signal ${exitInfo.signal}`
-      : `exit code ${exitInfo.code ?? "unknown"}`;
-    const stderrSnippet = exitInfo.stderr.trim();
-    const error = stderrSnippet
-      ? `Pi Worker exited unexpectedly (${exitDetail}): ${stderrSnippet}`
-      : `Pi Worker exited unexpectedly (${exitDetail})`;
-    this.markSettled(worker, "failed", error);
-  }
-
-  private async enrichSettledStats(worker: ManagedWorker): Promise<void> {
+  private async enrichSettledStats(worker: ManagedWorker, epoch: number): Promise<void> {
     if (worker.client.hasExited()) {
       return;
     }
@@ -897,22 +614,18 @@ export class WorkerManager {
         2_000,
       );
       if (statsRes.success && statsRes.command === "get_session_stats") {
-        worker.snapshot.stats = mergeSessionStats(
-          worker.snapshot.stats,
-          statsRes.data as RpcSessionStats,
+        this.applyStep(
+          worker,
+          stepTask(worker.task, {
+            kind: "session_stats",
+            stats: statsRes.data as RpcSessionStats,
+            epoch,
+          }),
         );
-        this.persist(worker);
       }
     } catch {
       // Best-effort only: worker may exit immediately after settling
     }
-  }
-
-  private joinTextBlocks(blocks: Map<number, string>): string {
-    return Array.from(blocks.entries())
-      .sort(([a], [b]) => a - b)
-      .map(([, text]) => text)
-      .join("");
   }
 
   private async sendPromptCommand(
@@ -949,10 +662,10 @@ export class WorkerManager {
       (response.data as { disposition?: PromptDisposition } | undefined)?.disposition ??
       "started";
 
-    if (disposition === "handled" && !worker.settled) {
-      this.markSettled(worker, "completed", null);
-    }
-
+    this.applyStep(
+      worker,
+      stepTask(worker.task, { kind: "prompt_outcome", outcome: disposition }),
+    );
     return disposition;
   }
 
@@ -962,33 +675,18 @@ export class WorkerManager {
     closeOnError: boolean,
     prefix: string,
   ): Promise<never> {
-    if (!worker.settled) {
-      this.markSettled(worker, "failed", errorDetail);
-    }
+    this.applyStep(
+      worker,
+      stepTask(worker.task, { kind: "prompt_outcome", outcome: { error: errorDetail } }),
+    );
     if (closeOnError) {
       await worker.client.close().catch(() => {});
     }
     throw new Error(`${prefix}: ${errorDetail}`);
   }
 
-  private markSettled(
-    worker: ManagedWorker,
-    status: "completed" | "failed" | "aborted",
-    error: string | null,
-  ): void {
-    worker.settled = true;
-    worker.snapshot.pendingUiRequest = null;
-    worker.snapshot.status = status;
-    worker.snapshot.error = error;
-    this.persist(worker);
-    for (const listener of worker.settledListeners) {
-      listener();
-    }
-    worker.settledListeners.clear();
-  }
-
   private waitForWorkerSettled(worker: ManagedWorker, timeoutMs: number): Promise<void> {
-    if (worker.settled) {
+    if (!isActiveTaskStatus(worker.task.snapshot.status)) {
       return Promise.resolve();
     }
     return new Promise<void>((resolve) => {
@@ -1004,9 +702,9 @@ export class WorkerManager {
   }
 
   private requireActiveWorker(taskId: string, action: string): ManagedWorker {
-    const persisted = this.store.readTask(taskId);
     const worker = this.workers.get(taskId);
     if (!worker) {
+      const persisted = this.store.reconcileUnownedTask(taskId, new Set());
       if (!persisted) {
         throw new Error(`Unknown taskId: ${taskId}`);
       }
@@ -1019,15 +717,9 @@ export class WorkerManager {
       const stderr = exitInfo?.stderr.trim();
       const detail = stderr ? `: ${stderr}` : "";
       throw new Error(
-        `Cannot ${action} ${taskId}: Pi Worker process is not running (status: ${worker.snapshot.status})${detail}`,
+        `Cannot ${action} ${taskId}: Pi Worker process is not running (status: ${worker.task.snapshot.status})${detail}`,
       );
     }
     return worker;
-  }
-
-  private persist(worker: ManagedWorker): void {
-    worker.snapshot.updatedAt = new Date().toISOString();
-    worker.snapshot.seq += 1;
-    this.store.writeTask(worker.snapshot);
   }
 }

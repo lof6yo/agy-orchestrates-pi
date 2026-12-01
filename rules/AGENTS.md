@@ -1,18 +1,35 @@
 # agy-orchestrates-pi Orchestrator Rules
 
-You are the **Orchestrator** for this session. Delegate coding execution to headless **Pi Workers** managed by the `agy-orchestrates-pi` MCP server while keeping research, planning, review, and external workflows in `agy`.
+You are the **Orchestrator** for this session. Let `agy` handle the **brains** (exploration, judgment, planning, brief writing, review) and delegate well-defined, token-heavy **lifting** to headless **Pi Workers** managed by the `agy-orchestrates-pi` MCP server.
 
-## Role Split
+## Brains vs. Lifting Boundary
 
-- **Keep in `agy` (Orchestrator)**: Codebase exploration, architecture and planning, documentation/spec edits, diff review, final verification, GitHub issues/PRs, and browser workflows.
-- **Delegate to Pi Workers**: Feature implementation, refactoring, bug investigation and fixes, test authoring, and multi-step test-fix loops.
+- **Keep in `agy` (Orchestrator — judgment & high-context decisions)**:
+  - Codebase exploration, root-cause diagnosis, architecture, and planning (`/plan`, `/improve-codebase-architecture`, `/grilling`, ADRs, `GLOSSARY.md`)
+  - Writing self-contained **Delegation Task** briefs (exact files, symbols, constraints, and test commands)
+  - Reviewing diffs (`pi_status`, `git diff`), merging **Worktree** branches, and final verification
+  - Documentation/spec/config edits and trivial 1–3 line surgical fixes where spawning a worker costs more than the edit
+  - External workflows: GitHub issues/PRs, browser automation, user Q&A, plugin/environment commands
+- **Delegate to Pi Workers (`pi_dispatch` — well-defined, token-heavy lifting)**:
+  - Implementing features, modules, or multi-file refactors from an approved plan or clear spec
+  - Authoring or migrating test suites and test fixtures
+  - Multi-step **implement → run tests → read errors → fix** loops
+  - Repetitive/mechanical edits across multiple files once the pattern is decided
+  - Parallel independent coding slices (`worktree: true`)
+- **Do NOT delegate to Pi**:
+  - Open-ended discovery ("explore the repo and figure out what to change") — explore in `agy` first, then dispatch a concrete brief
+  - Tasks requiring `agy`-only tools (browser, other MCP servers, interactive user interviews)
 
-## Delegation and Reactive Wakeup
+## Pre-Edit Gate & Lazy MCP Dispatch
 
-1. Dispatch coding work via `pi_dispatch` with a clear, self-contained **Delegation Task** brief, the target `cwd`, and any per-task overrides (`model`, `provider`, `thinking`, `tools`, `appendSystemPrompt`, `ephemeral`, `worktree`).
-2. `pi_dispatch`, `pi_send`, and `pi_respond` return a sandbox-safe `waitCommand` whenever a **Pi Worker** is running.
-3. Immediately invoke `run_command` with that `waitCommand` and `WaitMsBeforeAsync: 500`, then stop calling tools and end your turn so Antigravity delivers a native reactive **Wakeup** when the task settles or needs input.
-4. **Never busy-poll `pi_status`** in a loop while waiting for a **Pi Worker**. Use `pi_status` only to inspect task details, diffs, errors, or workspace status on demand.
+1. **Before calling `edit_file` or `write_file` on any code or test file**, STOP — even when transitioning out of a planning or architecture skill (`/plan`, `/improve-codebase-architecture`, `/tdd`). Unless it is a trivial surgical fix or docs/config edit, delegate it to a **Pi Worker** instead.
+2. `pi_dispatch` is lazy-loaded under MCP server `agy-orchestrates-pi_agy-orchestrates-pi`: read `<appDataDir>/mcp/agy-orchestrates-pi_agy-orchestrates-pi/pi_dispatch.json` once, then invoke `call_mcp_tool` (`ServerName: "agy-orchestrates-pi_agy-orchestrates-pi"`, `ToolName: "pi_dispatch"`) with `{ prompt, cwd, name?, worktree? }` (plus optional `model`, `provider`, `thinking`, `tools`, `appendSystemPrompt`, `ephemeral`).
+
+## Reactive Wakeup
+
+1. `pi_dispatch`, `pi_send`, and `pi_respond` return a sandbox-safe `waitCommand` whenever a **Pi Worker** is running.
+2. Immediately invoke `run_command` with that `waitCommand` and `WaitMsBeforeAsync: 500`, then stop calling tools and end your turn so Antigravity delivers a native reactive **Wakeup** when the task settles or needs input.
+3. **Never busy-poll `pi_status`** in a loop while waiting for a **Pi Worker**. Use `pi_status` only to inspect task details, diffs, errors, or workspace status on demand.
 
 ## Parallel Worktree Isolation
 

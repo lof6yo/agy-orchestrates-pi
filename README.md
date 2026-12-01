@@ -49,9 +49,21 @@ agy plugin validate --strict .
 - `pi_abort` — Abort an active run while keeping the worker alive, or set `terminate: true` to stop the subprocess
 - `pi_cleanup` — Gracefully shut down idle/finished workers and optionally remove allocated **Worktrees** and branches
 
-## Optional Direct-Edit Guardrail
+## When to Delegate ("Brains vs. Lifting")
 
-`hooks.json` includes an opt-in `PreToolUse` guardrail (`agy-orchestrates-pi-direct-edit-guardrail`) that blocks direct `edit_file` / `write_file` calls on source files (while still allowing Markdown docs and Antigravity artifacts). It ships with `"enabled": false` by default; change `"enabled"` to `true` in `hooks.json` for strict orchestrator-only enforcement.
+`agy` handles judgment and high-context orchestration; **Pi Workers** handle well-defined, token-heavy coding execution:
+
+- **Keep in `agy` (Orchestrator)**: exploration, root-cause diagnosis, planning/architecture, writing task briefs, diff review, **Worktree** merges, docs/configs, trivial 1–3 line fixes, and browser/GitHub/user-Q&A workflows.
+- **Delegate via `pi_dispatch` (Pi Worker)**: feature and module implementation from a clear spec, multi-file refactors, test authoring/migration, iterative implement-test-fix loops, and parallel workstreams (`worktree: true`).
+
+## Direct-Edit Guardrail
+
+`hooks.json` enables a `PreToolUse` guardrail (`agy-orchestrates-pi-direct-edit-guardrail`) that intercepts direct `edit_file` / `write_file` calls on source and test files (while always allowing Markdown docs, `.gemini/` files, and Antigravity artifacts).
+
+It defaults to **`"ask"`** (prompting you to delegate via `pi_dispatch` or approve a surgical direct edit), and supports **`"ask"`**, **`"deny"`**, and **`"allow"`** (`"off"`):
+
+- **Persistent across plugin upgrades**: write `{"mode": "deny"}` (or `"ask"` / `"allow"`) to `$PLUGIN_DATA/guardrail.json` (typically `~/.gemini/antigravity-cli/plugin_data/agy-orchestrates-pi/guardrail.json`).
+- **Session override**: set `AGY_ORCHESTRATES_PI_GUARDRAIL=deny|ask|allow|off` in your environment (takes precedence over `guardrail.json`).
 
 ## Configuration
 

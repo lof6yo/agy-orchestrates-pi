@@ -1,0 +1,274 @@
+import { afterEach, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { initTask, stepTask } from "../src/core/task-lifecycle.ts";
+import {
+  WakeupAbortError,
+  formatWaitCommand,
+  isAttentionOrTerminalStatus,
+  matchesTaskCwd,
+  observeWakeup,
+  openWakeupWriter,
+  parseWaitArgs,
+  resolveWakeupStateDir,
+} from "../src/core/wakeup.ts";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix = "agy-orchestrates-pi-wakeup-test-"): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("Wakeup module (local-substitutable)", () => {
+  it("keeps observeWakeup strictly read-only with zero mkdir or PID reconciliation", () => {
+    const root = makeTempDir();
+    const missingStateDir = path.join(root, "never-created");
+    const observer = observeWakeup({ stateDir: missingStateDir });
+
+    assert.equal(observer.readTask("task-1"), null);
+    assert.deepEqual(observer.listTasks(), []);
+    assert.equal(fs.existsSync(missingStateDir), false, "observeWakeup must never mkdir");
+
+    assert.deepEqual(
+      observer.evaluateWait({ cwd: root, taskIds: [], all: false }),
+      { status: "empty", triggered: [], tasks: [] },
+    );
+    assert.deepEqual(
+      observer.evaluateStopHook({
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        cwd: root,
+      }),
+      {},
+    );
+
+    // Even when a snapshot has a dead PID, read-only observer leaves it running and untouched
+    const writer = openWakeupWriter({ stateDir: path.join(root, "state"), probePidAlive: () => false });
+    const task = initTask({ taskId: "task-dead-pid", cwd: root, pid: 99999998 }).snapshot;
+    writer.writeTask(task);
+
+    const ro = observeWakeup({ stateDir: writer.stateDir });
+    const read = ro.readTask(task.taskId);
+    assert.equal(read?.status, "running");
+    assert.equal(read?.seq, 0);
+    assert.equal(
+      ro.evaluateWait({ cwd: root, taskIds: [task.taskId], all: false }),
+      null,
+    );
+  });
+
+  it("resolves stateDir precedence including staged bin/wait.mjs sibling inference", () => {
+    const root = makeTempDir();
+    const stateDir = path.join(root, "custom-state");
+    fs.mkdirSync(path.join(stateDir, "tasks"), { recursive: true });
+    const stagedScript = path.join(stateDir, "bin", "wait.mjs");
+    fs.mkdirSync(path.dirname(stagedScript), { recursive: true });
+    fs.writeFileSync(stagedScript, "// staged\n");
+
+    const scriptUrl = pathToFileURL(stagedScript).href;
+
+    assert.equal(
+      resolveWakeupStateDir({
+        stateDir: path.join(root, "explicit"),
+        scriptUrl,
+        env: { AGY_ORCHESTRATES_PI_STATE_DIR: path.join(root, "env") },
+      }),
+      path.join(root, "explicit"),
+    );
+
+    assert.equal(
+      resolveWakeupStateDir({
+        scriptUrl,
+        env: { AGY_ORCHESTRATES_PI_STATE_DIR: path.join(root, "env") },
+      }),
+      path.join(root, "env"),
+    );
+
+    assert.equal(
+      resolveWakeupStateDir({ scriptUrl, env: {} }),
+      stateDir,
+    );
+  });
+
+  it("reconciles only unowned dead active tasks and preserves owned live tasks", () => {
+    const root = makeTempDir();
+    const writer = openWakeupWriter({
+      stateDir: path.join(root, "state"),
+      probePidAlive: (pid) => pid === 111,
+    });
+
+    const ownedDeadPid = initTask({ taskId: "task-owned", cwd: root, pid: 222 }).snapshot;
+    const unownedDeadPid = initTask({ taskId: "task-orphan", cwd: root, pid: 333 }).snapshot;
+    const unownedLivePid = initTask({ taskId: "task-live", cwd: root, pid: 111 }).snapshot;
+    writer.writeTask(ownedDeadPid);
+    writer.writeTask(unownedDeadPid);
+    writer.writeTask(unownedLivePid);
+    writer.writeStderr("task-orphan", "fatal panic\n");
+
+    const owned = new Set(["task-owned"]);
+    const tasks = writer.reconcileUnownedTasks(owned, root);
+    const byId = new Map(tasks.map((t) => [t.taskId, t]));
+
+    assert.equal(byId.get("task-owned")?.status, "running");
+    assert.equal(byId.get("task-live")?.status, "running");
+    assert.equal(byId.get("task-orphan")?.status, "failed");
+    assert.equal(byId.get("task-orphan")?.seq, 1);
+    assert.match(byId.get("task-orphan")?.error ?? "", /PID 333.*fatal panic/);
+
+    assert.equal(writer.reconcileUnownedTask("missing", owned), null);
+  });
+
+  it("matches cwds, classifies statuses, stages waiter, and round-trips waitCommand", () => {
+    const root = makeTempDir();
+    const workspace = path.join(root, "repo");
+    const worktree = path.join(root, "wt", "task-1");
+    const nested = path.join(workspace, "packages", "app");
+    fs.mkdirSync(nested, { recursive: true });
+
+    const writer = openWakeupWriter({ stateDir: path.join(root, "state") });
+    const staged = writer.stageWaiter();
+    assert.ok(fs.existsSync(staged));
+
+    const cmd = writer.buildWaitCommand(workspace, ["task-a", "task-b"]);
+    assert.equal(
+      cmd,
+      formatWaitCommand(staged, workspace, ["task-a", "task-b"]),
+    );
+
+    const matches = Array.from(cmd.matchAll(/"([^"]*)"/g)).map((m) => m[1] ?? "");
+    const parsed = parseWaitArgs(["--cwd", matches[1]!, "--task", matches[2]!, "--timeout", "12", "--all"]);
+    assert.equal(parsed.cwd, workspace);
+    assert.deepEqual(parsed.taskIds, ["task-a", "task-b"]);
+    assert.equal(parsed.timeoutSec, 12);
+    assert.equal(parsed.all, true);
+
+    const wtTask = initTask({
+      taskId: "task-wt",
+      cwd: worktree,
+      workspaceCwd: nested,
+      repoRoot: workspace,
+      worktreePath: worktree,
+      branch: "agy-orchestrates-pi/task-wt",
+      pid: 1,
+    }).snapshot;
+    assert.equal(matchesTaskCwd(wtTask, workspace), true);
+    assert.equal(matchesTaskCwd(wtTask, path.join(root, "other")), false);
+
+    assert.equal(isAttentionOrTerminalStatus("running"), false);
+    assert.equal(isAttentionOrTerminalStatus("needs_input"), true);
+    assert.equal(isAttentionOrTerminalStatus("completed"), true);
+    assert.equal(isAttentionOrTerminalStatus("failed"), true);
+    assert.equal(isAttentionOrTerminalStatus("aborted"), true);
+  });
+
+  it("evaluates Stop hook decisions and wait() resolution, timeout, and AbortSignal", async () => {
+    const root = makeTempDir();
+    const ws1 = path.join(root, "ws1");
+    const ws2 = path.join(root, "ws2");
+    fs.mkdirSync(ws1);
+    fs.mkdirSync(ws2);
+
+    const writer = openWakeupWriter({ stateDir: path.join(root, "state") });
+    let runningState = initTask({
+      taskId: "task-run",
+      name: "worker-one",
+      cwd: ws1,
+      pid: 500,
+    });
+    writer.writeTask(runningState.snapshot);
+
+    let inputState = initTask({ taskId: "task-ui", cwd: ws1, pid: 501 });
+    inputState = stepTask(inputState, {
+      kind: "ui_request",
+      request: { type: "extension_ui_request", id: "u1", method: "confirm", title: "Proceed?" },
+    }).state;
+    writer.writeTask(inputState.snapshot);
+
+    const observer = observeWakeup({ stateDir: writer.stateDir });
+
+    // Allows when not fullyIdle, continuationActive, wrong terminationReason, or other workspace
+    assert.deepEqual(
+      observer.evaluateStopHook({ terminationReason: "NO_TOOL_CALL", fullyIdle: false, cwd: ws1 }),
+      {},
+    );
+    assert.deepEqual(
+      observer.evaluateStopHook({
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        continuationActive: true,
+        cwd: ws1,
+      }),
+      {},
+    );
+    assert.deepEqual(
+      observer.evaluateStopHook({ terminationReason: "USER_CANCELED", fullyIdle: true, cwd: ws1 }),
+      {},
+    );
+    assert.deepEqual(
+      observer.evaluateStopHook({ terminationReason: "NO_TOOL_CALL", fullyIdle: true, cwd: ws2 }),
+      {},
+    );
+
+    // Blocks with actionable guidance when active tasks belong to workspace
+    const blocked = observer.evaluateStopHook({
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: true,
+      workspacePaths: [ws1],
+    });
+    assert.equal("decision" in blocked ? blocked.decision : undefined, "continue");
+    if ("reason" in blocked) {
+      assert.match(blocked.reason, /pi_respond/);
+      assert.match(blocked.reason, /WaitMsBeforeAsync: 500/);
+      assert.match(blocked.reason, /task-run/);
+    }
+
+    // wait() times out when task stays running
+    const timedOut = await observer.wait(
+      { cwd: ws1, taskIds: ["task-run"], all: false, timeoutSec: 0.05 },
+      { scanIntervalMs: 15 },
+    );
+    assert.equal(timedOut.status, "timeout");
+    assert.equal(timedOut.tasks[0]?.status, "running");
+
+    // wait() supports AbortSignal
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(130), 20);
+    await assert.rejects(
+      observer.wait(
+        { cwd: ws1, taskIds: ["task-run"], all: false, timeoutSec: 5 },
+        { signal: controller.signal, scanIntervalMs: 15 },
+      ),
+      (err: unknown) => err instanceof WakeupAbortError && err.reason === 130,
+    );
+
+    // wait() wakes as soon as writer transitions task to completed
+    const waiting = observer.wait(
+      { cwd: ws1, taskIds: ["task-run"], all: false, timeoutSec: 2 },
+      { scanIntervalMs: 25 },
+    );
+    setTimeout(() => {
+      const done = stepTask(runningState, {
+        kind: "rpc_event",
+        event: { type: "agent_settled", aborted: false },
+      });
+      writer.writeTask(done.state.snapshot);
+    }, 40);
+
+    const woken = await waiting;
+    assert.equal(woken.status, "settled");
+    assert.equal(woken.triggered[0]?.taskId, "task-run");
+    assert.equal(woken.triggered[0]?.status, "completed");
+  });
+});

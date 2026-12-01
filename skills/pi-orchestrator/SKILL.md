@@ -11,6 +11,12 @@ description: >-
 
 Use this workflow whenever coordinating **Pi Workers** through `agy-orchestrates-pi`.
 
+## 0. When to Delegate vs. Keep in `agy` ("Brains vs. Lifting")
+
+- **Keep the brains in `agy`**: explore unfamiliar code, diagnose root causes, agree on architecture/plans, decide file boundaries, review diffs, merge **Worktree** branches, handle docs/configs or trivial 1–3 line fixes, and run browser/GitHub/user-interview workflows.
+- **Delegate the lifting to Pi Workers**: implement approved specs, refactor across files, author/migrate tests, run iterative test-fix loops, or fan out parallel workstreams (`worktree: true`).
+- **Avoid hit-or-miss prompts**: never dispatch open-ended discovery ("explore and decide what to fix") to Pi. Explore in `agy` first so the **Delegation Task** brief gives concrete files, invariants, and verification commands.
+
 ## 1. Writing High-Signal Delegation Briefs
 
 Before calling `pi_dispatch`, gather relevant context in `agy` so the **Pi Worker** starts with concrete facts rather than broad guesswork:

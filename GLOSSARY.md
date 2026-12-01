@@ -13,11 +13,11 @@ A stateful headless Pi subprocess managed by `agy-orchestrates-pi` that executes
 _Avoid_: Coding subagent, pi subagent, child agent
 
 **Delegation Task**:
-A discrete unit of coding work assigned by the **Orchestrator** to a **Pi Worker**, tracked from dispatch through completion, failure, or cancellation.
+A discrete unit of coding work assigned by the **Orchestrator** to a **Pi Worker**, tracked from dispatch through completion, failure, or cancellation, with support for pausing on input requests and reopening for follow-up turns on a live **Pi Worker**.
 _Avoid_: Job, ticket, prompt
 
 **Wakeup**:
-The reactive signal that resumes the **Orchestrator** when an asynchronous **Pi Worker** finishes, fails, or needs input.
+The reactive signal and idle-check safety net that coordinates when the **Orchestrator** waits on active **Delegation Tasks** and resumes it when a **Pi Worker** finishes, fails, or needs input.
 _Avoid_: Callback, poll, notification
 
 **Worktree**:

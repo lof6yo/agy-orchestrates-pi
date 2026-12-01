@@ -9,7 +9,7 @@
     ]
   },
   "agy-orchestrates-pi-direct-edit-guardrail": {
-    "enabled": false,
+    "enabled": true,
     "PreToolUse": [
       {
         "matcher": "edit_file|write_file",

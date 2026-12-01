@@ -7,20 +7,39 @@ import path from "node:path";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 
-function runPreToolGuardrail(payload: unknown): { decision: string; reason?: string } {
+const GUARDRAIL_ENV_KEYS = ["AGY_ORCHESTRATES_PI_GUARDRAIL", "PLUGIN_DATA"] as const;
+
+/** Build a spawn env with guardrail inputs cleared, then apply explicit overrides. */
+function guardrailEnv(
+  overrides: Readonly<Record<string, string | undefined>> = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of GUARDRAIL_ENV_KEYS) delete env[key];
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+  }
+  return env;
+}
+
+function runPreToolGuardrail(
+  payload: unknown,
+  env?: Readonly<Record<string, string | undefined>>,
+): { decision: string; reason?: string } {
   const bundlePath = path.join(REPO_ROOT, "dist", "pre-tool-guardrail.js");
   assert.ok(fs.existsSync(bundlePath), `Expected bundle at ${bundlePath}`);
   const input = typeof payload === "string" ? payload : JSON.stringify(payload);
   const res = spawnSync(process.execPath, [bundlePath], {
     input,
     encoding: "utf8",
+    env: guardrailEnv(env),
   });
   assert.equal(res.status, 0, `guardrail exited ${res.status}: ${res.stderr}`);
   return JSON.parse(res.stdout.trim()) as { decision: string; reason?: string };
 }
 
 describe("PreToolUse direct-edit guardrail", () => {
-  it("denies direct source edits and allows docs, artifacts, and malformed stdin", () => {
+  it("defaults to ask for source/test edits and allows docs, artifacts, .gemini, non-edit tools, and malformed stdin", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-guardrail-"));
     try {
       const artifactDir = path.join(tmp, "artifacts");
@@ -34,8 +53,10 @@ describe("PreToolUse direct-edit guardrail", () => {
         cwd: tmp,
         artifactDirectoryPath: artifactDir,
       });
-      assert.equal(sourceEdit.decision, "deny");
+      assert.equal(sourceEdit.decision, "ask");
       assert.match(sourceEdit.reason ?? "", /pi_dispatch/);
+      assert.match(sourceEdit.reason ?? "", /AGY_ORCHESTRATES_PI_GUARDRAIL/);
+      assert.match(sourceEdit.reason ?? "", /guardrail\.json/);
 
       const sourceWrite = runPreToolGuardrail({
         toolCall: {
@@ -46,7 +67,7 @@ describe("PreToolUse direct-edit guardrail", () => {
         cwd: tmp,
         artifactDirectoryPath: artifactDir,
       });
-      assert.equal(sourceWrite.decision, "deny");
+      assert.equal(sourceWrite.decision, "ask");
 
       const docEdit = runPreToolGuardrail({
         toolCall: {
@@ -92,6 +113,117 @@ describe("PreToolUse direct-edit guardrail", () => {
 
       const malformed = runPreToolGuardrail("{not json");
       assert.equal(malformed.decision, "allow");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("honors AGY_ORCHESTRATES_PI_GUARDRAIL=deny|allow|off and ignores unknown values", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-guardrail-env-"));
+    try {
+      const payload = {
+        toolCall: {
+          id: "toolu_env",
+          name: "edit_file",
+          args: { Path: path.join(tmp, "src", "index.ts") },
+        },
+        cwd: tmp,
+      };
+
+      const denied = runPreToolGuardrail(payload, {
+        AGY_ORCHESTRATES_PI_GUARDRAIL: "deny",
+      });
+      assert.equal(denied.decision, "deny");
+      assert.match(denied.reason ?? "", /pi_dispatch/);
+      assert.match(denied.reason ?? "", /AGY_ORCHESTRATES_PI_GUARDRAIL/);
+
+      const deniedLoose = runPreToolGuardrail(payload, {
+        AGY_ORCHESTRATES_PI_GUARDRAIL: "  DeNy  ",
+      });
+      assert.equal(deniedLoose.decision, "deny");
+
+      const allowed = runPreToolGuardrail(payload, {
+        AGY_ORCHESTRATES_PI_GUARDRAIL: "allow",
+      });
+      assert.equal(allowed.decision, "allow");
+
+      const off = runPreToolGuardrail(payload, {
+        AGY_ORCHESTRATES_PI_GUARDRAIL: "off",
+      });
+      assert.equal(off.decision, "allow");
+
+      const unknown = runPreToolGuardrail(payload, {
+        AGY_ORCHESTRATES_PI_GUARDRAIL: "sometimes",
+      });
+      assert.equal(unknown.decision, "ask");
+
+      const empty = runPreToolGuardrail(payload, {
+        AGY_ORCHESTRATES_PI_GUARDRAIL: "   ",
+      });
+      assert.equal(empty.decision, "ask");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("reads <PLUGIN_DATA>/guardrail.json with the env var taking precedence", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-guardrail-file-"));
+    try {
+      const configPath = path.join(tmp, "guardrail.json");
+      const payload = {
+        toolCall: {
+          id: "toolu_file",
+          name: "write_file",
+          args: { Path: path.join(tmp, "src", "index.ts") },
+        },
+        cwd: tmp,
+      };
+      const writeMode = (mode: string): void => {
+        fs.writeFileSync(configPath, JSON.stringify({ mode }), "utf8");
+      };
+
+      writeMode("deny");
+      const fileDeny = runPreToolGuardrail(payload, { PLUGIN_DATA: tmp });
+      assert.equal(fileDeny.decision, "deny");
+      assert.match(fileDeny.reason ?? "", /pi_dispatch/);
+
+      writeMode("allow");
+      assert.equal(runPreToolGuardrail(payload, { PLUGIN_DATA: tmp }).decision, "allow");
+
+      writeMode("off");
+      assert.equal(runPreToolGuardrail(payload, { PLUGIN_DATA: tmp }).decision, "allow");
+
+      writeMode("deny");
+      assert.equal(
+        runPreToolGuardrail(payload, {
+          PLUGIN_DATA: tmp,
+          AGY_ORCHESTRATES_PI_GUARDRAIL: "allow",
+        }).decision,
+        "allow",
+      );
+
+      writeMode("allow");
+      assert.equal(
+        runPreToolGuardrail(payload, {
+          PLUGIN_DATA: tmp,
+          AGY_ORCHESTRATES_PI_GUARDRAIL: "deny",
+        }).decision,
+        "deny",
+      );
+
+      writeMode("nonsense");
+      assert.equal(runPreToolGuardrail(payload, { PLUGIN_DATA: tmp }).decision, "ask");
+
+      fs.writeFileSync(configPath, "{not json", "utf8");
+      assert.equal(runPreToolGuardrail(payload, { PLUGIN_DATA: tmp }).decision, "ask");
+
+      fs.rmSync(configPath, { force: true });
+      assert.equal(runPreToolGuardrail(payload, { PLUGIN_DATA: tmp }).decision, "ask");
+      assert.equal(
+        runPreToolGuardrail(payload, { PLUGIN_DATA: path.join(tmp, "absent") }).decision,
+        "ask",
+      );
+      assert.equal(runPreToolGuardrail(payload).decision, "ask");
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -149,18 +281,28 @@ describe("Antigravity plugin bundle and strict validation", () => {
       assert.equal(stopRes.status, 0, stopRes.stderr);
       assert.deepEqual(JSON.parse(stopRes.stdout.trim()), {});
 
+      const guardPayload = JSON.stringify({
+        toolCall: { name: "edit_file", args: { Path: "src/foo.ts" } },
+      });
       const guardRes = spawnSync(
         process.execPath,
         [path.join(tmp, "pre-tool-guardrail.js")],
-        {
-          input: JSON.stringify({
-            toolCall: { name: "edit_file", args: { Path: "src/foo.ts" } },
-          }),
-          encoding: "utf8",
-        },
+        { input: guardPayload, encoding: "utf8", env: guardrailEnv() },
       );
       assert.equal(guardRes.status, 0, guardRes.stderr);
-      assert.equal(JSON.parse(guardRes.stdout.trim()).decision, "deny");
+      assert.equal(JSON.parse(guardRes.stdout.trim()).decision, "ask");
+
+      const guardDenyRes = spawnSync(
+        process.execPath,
+        [path.join(tmp, "pre-tool-guardrail.js")],
+        {
+          input: guardPayload,
+          encoding: "utf8",
+          env: guardrailEnv({ AGY_ORCHESTRATES_PI_GUARDRAIL: "deny" }),
+        },
+      );
+      assert.equal(guardDenyRes.status, 0, guardDenyRes.stderr);
+      assert.equal(JSON.parse(guardDenyRes.stdout.trim()).decision, "deny");
 
       const stateDir = path.join(tmp, "state");
       const waiterRes = spawnSync(
@@ -213,11 +355,11 @@ describe("Antigravity plugin bundle and strict validation", () => {
     );
 
     const guardrailGroup = hookEntries.find((entry) => Array.isArray(entry.PreToolUse));
-    assert.ok(guardrailGroup, "hooks.json must define an opt-in PreToolUse guardrail");
-    assert.equal(
+    assert.ok(guardrailGroup, "hooks.json must define a PreToolUse guardrail");
+    assert.notEqual(
       guardrailGroup.enabled,
       false,
-      "PreToolUse direct-edit guardrail must ship disabled by default",
+      "PreToolUse direct-edit guardrail must be enabled by default",
     );
     assert.ok(
       guardrailGroup.PreToolUse?.some(
