@@ -35,7 +35,7 @@ function createFakePi(dir: string, scriptBody: string): string {
 }
 
 async function startMcpHarness(fakePiScript: string): Promise<TestContext> {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-waiter-test-"));
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-waiter-test-"));
   const stateDir = path.join(tempDir, "state");
   const fakePiPath = createFakePi(tempDir, fakePiScript);
 
@@ -46,11 +46,11 @@ async function startMcpHarness(fakePiScript: string): Promise<TestContext> {
     env: {
       ...process.env,
       PI_BIN: fakePiPath,
-      PI_BRIDGE_STATE_DIR: stateDir,
+      AGY_ORCHESTRATES_PI_STATE_DIR: stateDir,
     },
   });
 
-  const client = new Client({ name: "pi-bridge-waiter-test-client", version: "1.0.0" });
+  const client = new Client({ name: "agy-orchestrates-pi-waiter-test-client", version: "1.0.0" });
   await client.connect(transport);
 
   cleanups.push(async () => {
@@ -171,7 +171,7 @@ describe("Sandbox-safe waiter staging and waitCommand", () => {
     fs.mkdirSync(wsDir);
     const stagedWaiter = path.join(ctx.stateDir, "bin", "wait.mjs");
 
-    // 1. completed (handled) - run without PI_BRIDGE_STATE_DIR to verify sandbox inference
+    // 1. completed (handled) - run without AGY_ORCHESTRATES_PI_STATE_DIR to verify sandbox inference
     const completedRes = parseToolJson<{ taskId: string }>(
       await ctx.client.callTool({
         name: "pi_dispatch",
@@ -341,7 +341,7 @@ describe("Sandbox-safe waiter staging and waitCommand", () => {
       {
         encoding: "utf8",
         timeout: 3000,
-        env: { ...process.env, PI_BRIDGE_STATE_DIR: ctx.stateDir },
+        env: { ...process.env, AGY_ORCHESTRATES_PI_STATE_DIR: ctx.stateDir },
       },
     );
     assert.equal(timeoutRun.status, 0, timeoutRun.stderr);
@@ -400,7 +400,7 @@ describe("Sandbox-safe waiter staging and waitCommand", () => {
   });
 
   it("does not reconcile or mutate a running snapshot whose PID is invisible in a sandboxed PID namespace", async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-ns-test-"));
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-ns-test-"));
     cleanups.push(async () => {
       fs.rmSync(tempDir, { recursive: true, force: true });
     });
@@ -507,7 +507,7 @@ describe("Stop hook safety net", () => {
       timeout: 3000,
       env: {
         ...process.env,
-        PI_BRIDGE_STATE_DIR: stateDir,
+        AGY_ORCHESTRATES_PI_STATE_DIR: stateDir,
       },
     });
     assert.equal(res.status, 0, res.stderr);

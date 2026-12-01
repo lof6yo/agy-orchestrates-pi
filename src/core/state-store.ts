@@ -86,14 +86,14 @@ export function matchesTaskCwd(snapshot: TaskSnapshot, cwdFilter: string): boole
   );
 }
 
-/** Resolve the shared runtime state directory (`PI_BRIDGE_STATE_DIR` or `/tmp/pi-bridge-<uid>`). */
+/** Resolve the shared runtime state directory (`AGY_ORCHESTRATES_PI_STATE_DIR` or `/tmp/agy-orchestrates-pi-<uid>`). */
 export function resolveStateDir(overrideDir?: string): string {
-  const configured = overrideDir?.trim() || process.env.PI_BRIDGE_STATE_DIR?.trim();
+  const configured = overrideDir?.trim() || process.env.AGY_ORCHESTRATES_PI_STATE_DIR?.trim();
   if (configured) {
     return path.resolve(configured);
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  return path.join(os.tmpdir(), `pi-bridge-${uid}`);
+  return path.join(os.tmpdir(), `agy-orchestrates-pi-${uid}`);
 }
 
 /** Quote an argument safely for POSIX double-quoted shell invocation. */

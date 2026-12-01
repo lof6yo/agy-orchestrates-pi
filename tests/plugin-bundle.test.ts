@@ -21,7 +21,7 @@ function runPreToolGuardrail(payload: unknown): { decision: string; reason?: str
 
 describe("PreToolUse direct-edit guardrail", () => {
   it("denies direct source edits and allows docs, artifacts, and malformed stdin", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-guardrail-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-guardrail-"));
     try {
       const artifactDir = path.join(tmp, "artifacts");
 
@@ -128,7 +128,7 @@ describe("Antigravity plugin bundle and strict validation", () => {
   });
 
   it("bundles self-contained ESM artifacts runnable without node_modules", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-isolated-bundle-"));
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-isolated-bundle-"));
     try {
       const distDir = path.join(REPO_ROOT, "dist");
       for (const file of [
@@ -179,7 +179,7 @@ describe("Antigravity plugin bundle and strict validation", () => {
     const pluginJson = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, "plugin.json"), "utf8"),
     ) as Record<string, unknown>;
-    assert.equal(pluginJson.name, "pi-bridge");
+    assert.equal(pluginJson.name, "agy-orchestrates-pi");
     assert.equal(typeof pluginJson.version, "string");
 
     const mcpConfig = JSON.parse(
@@ -187,7 +187,7 @@ describe("Antigravity plugin bundle and strict validation", () => {
     ) as {
       mcpServers: Record<string, { command: string; args: string[] }>;
     };
-    assert.deepEqual(mcpConfig.mcpServers["pi-bridge"], {
+    assert.deepEqual(mcpConfig.mcpServers["agy-orchestrates-pi"], {
       command: "node",
       args: ["${PLUGIN_ROOT}/dist/mcp-server.js"],
     });
@@ -248,7 +248,7 @@ describe("Antigravity plugin bundle and strict validation", () => {
     }
 
     const readme = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
-    for (const token of ["agy plugin install", "PI_BIN", "PI_BRIDGE_STATE_DIR", "Troubleshooting", "hooks.json"]) {
+    for (const token of ["agy plugin install", "PI_BIN", "AGY_ORCHESTRATES_PI_STATE_DIR", "Troubleshooting", "hooks.json"]) {
       assert.ok(readme.includes(token), `README.md should document ${token}`);
     }
   });

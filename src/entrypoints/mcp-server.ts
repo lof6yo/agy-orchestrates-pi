@@ -27,13 +27,13 @@ function formatErrorResult(error: unknown) {
   };
 }
 
-/** Create and configure the pi-bridge MCP server instance. */
-export function createPiBridgeServer(manager: WorkerManager = new WorkerManager()): {
+/** Create and configure the agy-orchestrates-pi MCP server instance. */
+export function createAgyOrchestratesPiServer(manager: WorkerManager = new WorkerManager()): {
   server: McpServer;
   manager: WorkerManager;
 } {
   const server = new McpServer({
-    name: "pi-bridge",
+    name: "agy-orchestrates-pi",
     version: "0.1.0",
   });
 
@@ -70,7 +70,7 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
           .boolean()
           .optional()
           .describe(
-            "When true, allocate an isolated git branch (pi-bridge/<taskId>) and Worktree under the runtime state directory for parallel Pi Workers.",
+            "When true, allocate an isolated git branch (agy-orchestrates-pi/<taskId>) and Worktree under the runtime state directory for parallel Pi Workers.",
           ),
       },
     },
@@ -227,7 +227,7 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
           .boolean()
           .optional()
           .describe(
-            "When true, delete the task branch (pi-bridge/<taskId>) without auto-merging (uses safe -d unless force is true).",
+            "When true, delete the task branch (agy-orchestrates-pi/<taskId>) without auto-merging (uses safe -d unless force is true).",
           ),
       },
     },
@@ -245,7 +245,7 @@ export function createPiBridgeServer(manager: WorkerManager = new WorkerManager(
 }
 
 async function main(): Promise<void> {
-  const { server, manager } = createPiBridgeServer();
+  const { server, manager } = createAgyOrchestratesPiServer();
   const transport = new StdioServerTransport();
 
   let shuttingDown = false;
@@ -270,6 +270,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  process.stderr.write(`pi-bridge mcp-server fatal error: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
+  process.stderr.write(`agy-orchestrates-pi mcp-server fatal error: ${err instanceof Error ? err.stack ?? err.message : String(err)}\n`);
   process.exit(1);
 });

@@ -1,6 +1,6 @@
 {
-  "name": "pi-bridge",
-  "displayName": "Pi Bridge",
+  "name": "agy-orchestrates-pi",
+  "displayName": "Agy Orchestrates Pi",
   "version": "0.1.0",
   "description": "Integrate headless Pi coding agents as stateful asynchronous Pi Workers for Antigravity Orchestrator sessions.",
   "category": "Developer Tools",
@@ -12,7 +12,7 @@
     "hooks",
     "worktree"
   ],
-  "homepage": "https://github.com/lof6yo/pi-bridge",
-  "repository": "https://github.com/lof6yo/pi-bridge",
+  "homepage": "https://github.com/lof6yo/agy-orchestrates-pi",
+  "repository": "https://github.com/lof6yo/agy-orchestrates-pi",
   "license": "MIT"
 }

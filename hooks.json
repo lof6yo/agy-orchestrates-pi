@@ -1,5 +1,5 @@
 {
-  "pi-bridge-active-worker-guard": {
+  "agy-orchestrates-pi-active-worker-guard": {
     "Stop": [
       {
         "type": "command",
@@ -8,7 +8,7 @@
       }
     ]
   },
-  "pi-bridge-direct-edit-guardrail": {
+  "agy-orchestrates-pi-direct-edit-guardrail": {
     "enabled": false,
     "PreToolUse": [
       {

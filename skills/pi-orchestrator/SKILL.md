@@ -1,7 +1,7 @@
 ---
 name: pi-orchestrator
 description: >-
-  Runbook for orchestrating headless Pi Workers via pi-bridge MCP tools.
+  Runbook for orchestrating headless Pi Workers via agy-orchestrates-pi MCP tools.
   Use when delegating coding, debugging, refactoring, or test-fix loops,
   steering active Pi Workers, answering needs_input dialogs, or reviewing
   and cleaning up parallel git Worktrees.
@@ -9,7 +9,7 @@ description: >-
 
 # Pi Orchestrator Runbook
 
-Use this workflow whenever coordinating **Pi Workers** through `pi-bridge`.
+Use this workflow whenever coordinating **Pi Workers** through `agy-orchestrates-pi`.
 
 ## 1. Writing High-Signal Delegation Briefs
 
@@ -64,7 +64,7 @@ Fire-and-forget UI events (`notify`, status, widgets, title, editor text) do not
 
 For concurrent coding tasks in the same git repository:
 
-1. Dispatch each task with `worktree: true`. `pi-bridge` allocates branch `pi-bridge/<taskId>` and an isolated **Worktree** outside the main working tree.
+1. Dispatch each task with `worktree: true`. `agy-orchestrates-pi` allocates branch `agy-orchestrates-pi/<taskId>` and an isolated **Worktree** outside the main working tree.
 2. Wait for tasks to settle, then inspect each task via `pi_status({ taskId })` to review `worktreePath`, `branch`, `gitStatus`, `commitsAhead`, and `diffStat`.
 3. Inspect the actual diff (`git -C <repoRoot> diff <base>..<branch>`) and run verification in `agy`.
 4. Merge approved branches intentionally in `agy` (never expect auto-merge).

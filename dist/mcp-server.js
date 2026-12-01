@@ -1,4 +1,4 @@
-import { createRequire as __piBridgeCreateRequire } from 'node:module'; const require = __piBridgeCreateRequire(import.meta.url);
+import { createRequire as __agyOrchestratesPiCreateRequire } from 'node:module'; const require = __agyOrchestratesPiCreateRequire(import.meta.url);
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -22004,12 +22004,12 @@ function matchesTaskCwd(snapshot, cwdFilter) {
   );
 }
 function resolveStateDir(overrideDir) {
-  const configured = overrideDir?.trim() || process.env.PI_BRIDGE_STATE_DIR?.trim();
+  const configured = overrideDir?.trim() || process.env.AGY_ORCHESTRATES_PI_STATE_DIR?.trim();
   if (configured) {
     return path3.resolve(configured);
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  return path3.join(os2.tmpdir(), `pi-bridge-${uid}`);
+  return path3.join(os2.tmpdir(), `agy-orchestrates-pi-${uid}`);
 }
 function quoteShellArg(value) {
   const escaped = value.replace(/(["\\$`])/g, "\\$1");
@@ -22202,7 +22202,7 @@ var WorktreeManager = class {
   }
   /**
    * Validate that `cwd` is inside a git repository with an existing HEAD commit,
-   * then create branch `pi-bridge/<taskId>` and Worktree `<worktreesDir>/<taskId>`.
+   * then create branch `agy-orchestrates-pi/<taskId>` and Worktree `<worktreesDir>/<taskId>`.
    */
   async createWorktree(cwd, taskId) {
     let repoRoot;
@@ -22220,7 +22220,7 @@ var WorktreeManager = class {
         `Git repository has no commits yet; cannot create worktree (${repoRoot}): ${formatGitError(err)}`
       );
     }
-    const branch = `pi-bridge/${taskId}`;
+    const branch = `agy-orchestrates-pi/${taskId}`;
     const worktreePath = path4.join(this.worktreesDir, taskId);
     fs3.mkdirSync(this.worktreesDir, { recursive: true, mode: 448 });
     try {
@@ -23080,9 +23080,9 @@ function formatErrorResult(error2) {
     content: [{ type: "text", text: message }]
   };
 }
-function createPiBridgeServer(manager = new WorkerManager()) {
+function createAgyOrchestratesPiServer(manager = new WorkerManager()) {
   const server = new McpServer({
-    name: "pi-bridge",
+    name: "agy-orchestrates-pi",
     version: "0.1.0"
   });
   server.registerTool(
@@ -23100,7 +23100,7 @@ function createPiBridgeServer(manager = new WorkerManager()) {
         appendSystemPrompt: external_exports.string().min(1).optional().describe("Optional text or path passed via --append-system-prompt."),
         ephemeral: external_exports.boolean().optional().describe("When true, pass --no-session so the session is not persisted."),
         worktree: external_exports.boolean().optional().describe(
-          "When true, allocate an isolated git branch (pi-bridge/<taskId>) and Worktree under the runtime state directory for parallel Pi Workers."
+          "When true, allocate an isolated git branch (agy-orchestrates-pi/<taskId>) and Worktree under the runtime state directory for parallel Pi Workers."
         )
       }
     },
@@ -23203,7 +23203,7 @@ function createPiBridgeServer(manager = new WorkerManager()) {
         ),
         removeWorktree: external_exports.boolean().optional().describe("When true, remove the git Worktree directory for worktree-backed tasks."),
         deleteBranch: external_exports.boolean().optional().describe(
-          "When true, delete the task branch (pi-bridge/<taskId>) without auto-merging (uses safe -d unless force is true)."
+          "When true, delete the task branch (agy-orchestrates-pi/<taskId>) without auto-merging (uses safe -d unless force is true)."
         )
       }
     },
@@ -23219,7 +23219,7 @@ function createPiBridgeServer(manager = new WorkerManager()) {
   return { server, manager };
 }
 async function main() {
-  const { server, manager } = createPiBridgeServer();
+  const { server, manager } = createAgyOrchestratesPiServer();
   const transport = new StdioServerTransport();
   let shuttingDown = false;
   const shutdown = async () => {
@@ -23241,10 +23241,10 @@ async function main() {
   await server.connect(transport);
 }
 main().catch((err) => {
-  process.stderr.write(`pi-bridge mcp-server fatal error: ${err instanceof Error ? err.stack ?? err.message : String(err)}
+  process.stderr.write(`agy-orchestrates-pi mcp-server fatal error: ${err instanceof Error ? err.stack ?? err.message : String(err)}
 `);
   process.exit(1);
 });
 export {
-  createPiBridgeServer
+  createAgyOrchestratesPiServer
 };

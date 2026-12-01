@@ -1,11 +1,11 @@
 {
-  "name": "pi-bridge",
+  "name": "agy-orchestrates-pi",
   "version": "0.1.0",
   "description": "Antigravity plugin integrating headless Pi coding agents via MCP",
   "type": "module",
   "private": true,
   "scripts": {
-    "build": "tsc --noEmit && esbuild src/entrypoints/mcp-server.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire as __piBridgeCreateRequire } from 'node:module'; const require = __piBridgeCreateRequire(import.meta.url);\" --outfile=dist/mcp-server.js && esbuild src/entrypoints/waiter.ts --bundle --platform=node --format=esm --outfile=dist/waiter.js && esbuild src/entrypoints/stop-hook.ts --bundle --platform=node --format=esm --outfile=dist/stop-hook.js && esbuild src/entrypoints/pre-tool-guardrail.ts --bundle --platform=node --format=esm --outfile=dist/pre-tool-guardrail.js",
+    "build": "tsc --noEmit && esbuild src/entrypoints/mcp-server.ts --bundle --platform=node --format=esm --banner:js=\"import { createRequire as __agyOrchestratesPiCreateRequire } from 'node:module'; const require = __agyOrchestratesPiCreateRequire(import.meta.url);\" --outfile=dist/mcp-server.js && esbuild src/entrypoints/waiter.ts --bundle --platform=node --format=esm --outfile=dist/waiter.js && esbuild src/entrypoints/stop-hook.ts --bundle --platform=node --format=esm --outfile=dist/stop-hook.js && esbuild src/entrypoints/pre-tool-guardrail.ts --bundle --platform=node --format=esm --outfile=dist/pre-tool-guardrail.js",
     "test": "node --test tests/*.test.ts",
     "validate": "agy plugin validate --strict ."
   },

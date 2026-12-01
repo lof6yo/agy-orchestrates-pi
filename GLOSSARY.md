@@ -1,4 +1,4 @@
-# pi-bridge
+# agy-orchestrates-pi
 
 An Antigravity plugin that lets an `agy` session delegate asynchronous coding work to headless Pi agents while acting as the orchestrator.
 
@@ -9,7 +9,7 @@ The Antigravity (`agy`) session that researches, plans, decomposes work, delegat
 _Avoid_: Parent agent, coordinator, planner
 
 **Pi Worker**:
-A stateful headless Pi subprocess managed by `pi-bridge` that executes delegated coding work.
+A stateful headless Pi subprocess managed by `agy-orchestrates-pi` that executes delegated coding work.
 _Avoid_: Coding subagent, pi subagent, child agent
 
 **Delegation Task**:

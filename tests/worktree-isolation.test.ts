@@ -38,7 +38,7 @@ async function startMcpHarness(
   fakePiScript: string,
   extraEnv: Record<string, string> = {},
 ): Promise<TestContext> {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-wt-test-"));
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-wt-test-"));
   const stateDir = path.join(tempDir, "state");
   const fakePiPath = createFakePi(tempDir, fakePiScript);
 
@@ -49,12 +49,12 @@ async function startMcpHarness(
     env: {
       ...process.env,
       PI_BIN: fakePiPath,
-      PI_BRIDGE_STATE_DIR: stateDir,
+      AGY_ORCHESTRATES_PI_STATE_DIR: stateDir,
       ...extraEnv,
     },
   });
 
-  const client = new Client({ name: "pi-bridge-wt-test-client", version: "1.0.0" });
+  const client = new Client({ name: "agy-orchestrates-pi-wt-test-client", version: "1.0.0" });
   await client.connect(transport);
 
   cleanups.push(async () => {
@@ -117,7 +117,7 @@ async function waitForStatus<T extends { status: string }>(
 
 describe("Git Worktree isolation for parallel Pi Workers", () => {
   it("fails fast before spawning a worker when worktree: true is dispatched outside a git repository", async () => {
-    const markerDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-wt-marker-"));
+    const markerDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-wt-marker-"));
     const spawnMarker = path.join(markerDir, "spawned.txt");
     cleanups.push(async () => {
       fs.rmSync(markerDir, { recursive: true, force: true });
@@ -236,7 +236,7 @@ describe("Git Worktree isolation for parallel Pi Workers", () => {
     assert.equal(dispatched.cwd, expectedWorktreePath);
     assert.equal(dispatched.workspaceCwd, subDir);
     assert.equal(dispatched.repoRoot, repoDir);
-    assert.equal(dispatched.branch, `pi-bridge/${dispatched.taskId}`);
+    assert.equal(dispatched.branch, `agy-orchestrates-pi/${dispatched.taskId}`);
     assert.ok(
       !dispatched.worktreePath.startsWith(repoDir + path.sep),
       "Worktree must live outside the main repo tree",
@@ -262,7 +262,7 @@ describe("Git Worktree isolation for parallel Pi Workers", () => {
       }),
       encoding: "utf8",
       timeout: 3000,
-      env: { ...process.env, PI_BRIDGE_STATE_DIR: ctx.stateDir },
+      env: { ...process.env, AGY_ORCHESTRATES_PI_STATE_DIR: ctx.stateDir },
     });
     assert.equal(stopHookRes.status, 0, stopHookRes.stderr);
     const stopDecision = JSON.parse(stopHookRes.stdout) as { decision?: string; reason?: string };
@@ -408,7 +408,7 @@ describe("Git Worktree isolation for parallel Pi Workers", () => {
 
     // Worker 1 status: dirty uncommitted + untracked file, 0 commits ahead
     assert.equal(s1.worktreePath, w1.worktreePath);
-    assert.equal(s1.branch, `pi-bridge/${w1.taskId}`);
+    assert.equal(s1.branch, `agy-orchestrates-pi/${w1.taskId}`);
     assert.ok(s1.gitStatus?.includes("M src/shared.txt"), `gitStatus was: ${s1.gitStatus}`);
     assert.ok(s1.gitStatus?.includes("?? notes.txt"), `gitStatus was: ${s1.gitStatus}`);
     assert.equal(s1.commitsAhead, 0);
@@ -416,7 +416,7 @@ describe("Git Worktree isolation for parallel Pi Workers", () => {
 
     // Worker 2 status: clean working tree, 2 commits ahead, diffStat covers both commits
     assert.equal(s2.worktreePath, w2.worktreePath);
-    assert.equal(s2.branch, `pi-bridge/${w2.taskId}`);
+    assert.equal(s2.branch, `agy-orchestrates-pi/${w2.taskId}`);
     assert.equal(s2.gitStatus, "");
     assert.equal(s2.commitsAhead, 2);
     assert.ok(s2.diffStat?.includes("src/shared.txt"), `diffStat was: ${s2.diffStat}`);

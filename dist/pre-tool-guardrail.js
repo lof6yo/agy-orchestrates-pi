@@ -53,7 +53,7 @@ function evaluatePreToolGuardrail(input) {
   }
   return {
     decision: "deny",
-    reason: `Direct ${toolName} on "${targetPath}" is blocked by the opt-in pi-bridge PreToolUse guardrail. Delegate coding changes to a Pi Worker via pi_dispatch instead (or disable this guardrail in hooks.json).`
+    reason: `Direct ${toolName} on "${targetPath}" is blocked by the opt-in agy-orchestrates-pi PreToolUse guardrail. Delegate coding changes to a Pi Worker via pi_dispatch instead (or disable this guardrail in hooks.json).`
   };
 }
 async function main() {

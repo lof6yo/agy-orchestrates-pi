@@ -1,4 +1,4 @@
-# pi-bridge
+# agy-orchestrates-pi
 
 > **Note:** Repository workflow docs live here in `CONTRIBUTING.md` rather than root `AGENTS.md` because Antigravity's plugin loader treats root `AGENTS.md` as an end-user plugin rule, whereas plugin rules live in [`rules/AGENTS.md`](./rules/AGENTS.md).
 
@@ -6,7 +6,7 @@
 
 ### Issue tracker
 
-Issues are tracked in GitHub Issues on `lof6yo/pi-bridge` (via the `gh` CLI). See `docs/agents/issue-tracker.md`.
+Issues are tracked in GitHub Issues on `lof6yo/agy-orchestrates-pi` (via the `gh` CLI). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

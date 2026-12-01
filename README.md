@@ -1,4 +1,4 @@
-# pi-bridge
+# agy-orchestrates-pi
 
 An Antigravity plugin that lets an `agy` session act as the **Orchestrator** while delegating asynchronous coding, refactoring, debugging, and test-fix loops to stateful headless **Pi Workers** (`pi --mode rpc`).
 
@@ -16,13 +16,13 @@ See [GLOSSARY.md](./GLOSSARY.md) for canonical terminology and [ADR-0001](./docs
 Install directly from GitHub or from a local clone:
 
 ```bash
-agy plugin install https://github.com/lof6yo/pi-bridge
+agy plugin install https://github.com/lof6yo/agy-orchestrates-pi
 ```
 
 Or from a local checkout:
 
 ```bash
-agy plugin install /path/to/pi-bridge
+agy plugin install /path/to/agy-orchestrates-pi
 ```
 
 Pre-built self-contained runtime bundles are committed in `dist/`, so no post-install build or dependency installation is required.
@@ -51,14 +51,14 @@ agy plugin validate --strict .
 
 ## Optional Direct-Edit Guardrail
 
-`hooks.json` includes an opt-in `PreToolUse` guardrail (`pi-bridge-direct-edit-guardrail`) that blocks direct `edit_file` / `write_file` calls on source files (while still allowing Markdown docs and Antigravity artifacts). It ships with `"enabled": false` by default; change `"enabled"` to `true` in `hooks.json` for strict orchestrator-only enforcement.
+`hooks.json` includes an opt-in `PreToolUse` guardrail (`agy-orchestrates-pi-direct-edit-guardrail`) that blocks direct `edit_file` / `write_file` calls on source files (while still allowing Markdown docs and Antigravity artifacts). It ships with `"enabled": false` by default; change `"enabled"` to `true` in `hooks.json` for strict orchestrator-only enforcement.
 
 ## Configuration
 
 | Variable | Purpose | Default |
 | :--- | :--- | :--- |
 | `PI_BIN` | Explicit path or command for the `pi` executable | Auto-resolved from `PATH`, `~/.local/bin/pi`, `~/.pi/agent/bin/pi` |
-| `PI_BRIDGE_STATE_DIR` | Shared runtime directory for task snapshots, staged waiter script, logs, and worktrees | `/tmp/pi-bridge-<uid>` |
+| `AGY_ORCHESTRATES_PI_STATE_DIR` | Shared runtime directory for task snapshots, staged waiter script, logs, and worktrees | `/tmp/agy-orchestrates-pi-<uid>` |
 
 ## Development
 
@@ -72,6 +72,6 @@ npm run validate
 ## Troubleshooting
 
 - **`pi` executable not found**: Ensure `pi` (`v1.7.0+`) is on `PATH` or `~/.local/bin/pi`, or set `PI_BIN=/absolute/path/to/pi` in the `env` block of `mcp_config.json`.
-- **Waiter cannot see tasks inside `run_command` sandbox**: Leave `PI_BRIDGE_STATE_DIR` at its default (`/tmp/pi-bridge-<uid>`) or point it to a path readable inside the `run_command` sandbox.
+- **Waiter cannot see tasks inside `run_command` sandbox**: Leave `AGY_ORCHESTRATES_PI_STATE_DIR` at its default (`/tmp/agy-orchestrates-pi-<uid>`) or point it to a path readable inside the `run_command` sandbox.
 - **Orphaned or crashed worker tasks**: Call `pi_status` to trigger stale-PID reconciliation (dead worker PIDs are marked `failed` with buffered stderr diagnostics) and run `pi_cleanup` to clean up finished entries.
 - **Offline live-binary smoke test skipped**: `tests/live-pi-smoke.test.ts` runs against the binary returned by `resolvePiBinary()` when accessible and skips cleanly in restricted sandboxed environments where no local `pi` binary is exposed.

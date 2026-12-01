@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "pi-bridge": {
+    "agy-orchestrates-pi": {
       "command": "node",
       "args": ["${PLUGIN_ROOT}/dist/mcp-server.js"]
     }

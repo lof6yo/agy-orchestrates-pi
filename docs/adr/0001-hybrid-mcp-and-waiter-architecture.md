@@ -10,5 +10,5 @@ Antigravity MCP tools are synchronous request/response and cannot push reactive 
 
 ## Consequences
 
-- Runtime task state and the staged waiter script must live in a path readable by both the unsandboxed MCP server/`Stop` hook and the sandboxed `run_command` waiter (defaulting to `/tmp/pi-bridge-<uid>`).
+- Runtime task state and the staged waiter script must live in a path readable by both the unsandboxed MCP server/`Stop` hook and the sandboxed `run_command` waiter (defaulting to `/tmp/agy-orchestrates-pi-<uid>`).
 - The `Stop` hook must check `fullyIdle === true` before blocking termination so it never wakes the **Orchestrator** prematurely while a background waiter is actively sleeping.

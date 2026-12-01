@@ -38,7 +38,7 @@ async function startMcpHarness(
   fakePiScript: string,
   options: { useDistBundle?: boolean } = {},
 ): Promise<TestContext> {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-ui-test-"));
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-ui-test-"));
   const stateDir = path.join(tempDir, "state");
   const fakePiPath = createFakePi(tempDir, fakePiScript);
 
@@ -51,11 +51,11 @@ async function startMcpHarness(
     env: {
       ...process.env,
       PI_BIN: fakePiPath,
-      PI_BRIDGE_STATE_DIR: stateDir,
+      AGY_ORCHESTRATES_PI_STATE_DIR: stateDir,
     },
   });
 
-  const client = new Client({ name: "pi-bridge-ui-test-client", version: "1.0.0" });
+  const client = new Client({ name: "agy-orchestrates-pi-ui-test-client", version: "1.0.0" });
   await client.connect(transport);
 
   cleanups.push(async () => {

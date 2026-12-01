@@ -24,12 +24,12 @@ function matchesTaskCwd(snapshot, cwdFilter) {
   );
 }
 function resolveStateDir(overrideDir) {
-  const configured = overrideDir?.trim() || process.env.PI_BRIDGE_STATE_DIR?.trim();
+  const configured = overrideDir?.trim() || process.env.AGY_ORCHESTRATES_PI_STATE_DIR?.trim();
   if (configured) {
     return path2.resolve(configured);
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  return path2.join(os.tmpdir(), `pi-bridge-${uid}`);
+  return path2.join(os.tmpdir(), `agy-orchestrates-pi-${uid}`);
 }
 function quoteShellArg(value) {
   const escaped = value.replace(/(["\\$`])/g, "\\$1");

@@ -64,12 +64,12 @@ function inferWaiterStateDir(explicitStateDir?: string): string {
   if (explicitStateDir?.trim()) {
     return path.resolve(explicitStateDir.trim());
   }
-  if (process.env.PI_BRIDGE_STATE_DIR?.trim()) {
+  if (process.env.AGY_ORCHESTRATES_PI_STATE_DIR?.trim()) {
     return resolveStateDir();
   }
 
   // When staged at `<stateDir>/bin/wait.mjs`, infer `<stateDir>` so sandboxed
-  // `run_command` works even when `PI_BRIDGE_STATE_DIR` is not forwarded.
+  // `run_command` works even when `AGY_ORCHESTRATES_PI_STATE_DIR` is not forwarded.
   try {
     const scriptDir = path.dirname(fileURLToPath(import.meta.url));
     if (path.basename(scriptDir) === "bin") {

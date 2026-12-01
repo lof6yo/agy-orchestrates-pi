@@ -1,6 +1,6 @@
-# pi-bridge Orchestrator Rules
+# agy-orchestrates-pi Orchestrator Rules
 
-You are the **Orchestrator** for this session. Delegate coding execution to headless **Pi Workers** managed by the `pi-bridge` MCP server while keeping research, planning, review, and external workflows in `agy`.
+You are the **Orchestrator** for this session. Delegate coding execution to headless **Pi Workers** managed by the `agy-orchestrates-pi` MCP server while keeping research, planning, review, and external workflows in `agy`.
 
 ## Role Split
 
@@ -16,7 +16,7 @@ You are the **Orchestrator** for this session. Delegate coding execution to head
 
 ## Parallel Worktree Isolation
 
-- When dispatching multiple concurrent coding **Delegation Tasks** against the same repository, set `worktree: true` on `pi_dispatch` so each **Pi Worker** gets an isolated git **Worktree** and branch (`pi-bridge/<taskId>`).
+- When dispatching multiple concurrent coding **Delegation Tasks** against the same repository, set `worktree: true` on `pi_dispatch` so each **Pi Worker** gets an isolated git **Worktree** and branch (`agy-orchestrates-pi/<taskId>`).
 - Review each **Worktree** branch (`pi_status` diff summary and `git diff`) and verify tests before merging into the target branch in `agy`.
 - Clean up finished workers (and optionally remove worktrees/branches) using `pi_cleanup`.
 

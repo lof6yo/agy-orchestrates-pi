@@ -37,7 +37,7 @@ async function startMcpHarness(
   fakePiScript: string,
   options: { useDistBundle?: boolean } = {},
 ): Promise<TestContext> {
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-test-"));
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-test-"));
   const stateDir = path.join(tempDir, "state");
   const fakePiPath = createFakePi(tempDir, fakePiScript);
 
@@ -50,11 +50,11 @@ async function startMcpHarness(
     env: {
       ...process.env,
       PI_BIN: fakePiPath,
-      PI_BRIDGE_STATE_DIR: stateDir,
+      AGY_ORCHESTRATES_PI_STATE_DIR: stateDir,
     },
   });
 
-  const client = new Client({ name: "pi-bridge-test-client", version: "1.0.0" });
+  const client = new Client({ name: "agy-orchestrates-pi-test-client", version: "1.0.0" });
   await client.connect(transport);
 
   cleanups.push(async () => {
@@ -617,7 +617,7 @@ describe("MCP pi_send, pi_abort, and pi_cleanup", () => {
   });
 
   it("escalates pi_cleanup shutdown from stdin EOF to SIGTERM and SIGKILL when worker is unresponsive", async () => {
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bridge-stubborn-"));
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-orchestrates-pi-stubborn-"));
     const stateDir = path.join(tempDir, "state");
     const fakePiPath = path.join(tempDir, "stubborn-pi.mjs");
     // Intentionally do NOT exit on stdin EOF and trap SIGTERM to force SIGKILL escalation.
@@ -660,10 +660,10 @@ setInterval(() => {}, 1000);
       env: {
         ...process.env,
         PI_BIN: fakePiPath,
-        PI_BRIDGE_STATE_DIR: stateDir,
+        AGY_ORCHESTRATES_PI_STATE_DIR: stateDir,
       },
     });
-    const client = new Client({ name: "pi-bridge-stubborn-client", version: "1.0.0" });
+    const client = new Client({ name: "agy-orchestrates-pi-stubborn-client", version: "1.0.0" });
     await client.connect(transport);
     cleanups.push(async () => {
       await client.close().catch(() => {});
@@ -787,10 +787,10 @@ setInterval(() => {}, 1000);
       env: {
         ...process.env,
         PI_BIN: ctx1.fakePiPath,
-        PI_BRIDGE_STATE_DIR: ctx1.stateDir,
+        AGY_ORCHESTRATES_PI_STATE_DIR: ctx1.stateDir,
       },
     });
-    const client2 = new Client({ name: "pi-bridge-test-client-2", version: "1.0.0" });
+    const client2 = new Client({ name: "agy-orchestrates-pi-test-client-2", version: "1.0.0" });
     await client2.connect(transport2);
     cleanups.push(async () => {
       await client2.close().catch(() => {});

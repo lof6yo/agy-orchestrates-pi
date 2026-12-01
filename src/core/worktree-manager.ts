@@ -70,7 +70,7 @@ export class WorktreeManager {
 
   /**
    * Validate that `cwd` is inside a git repository with an existing HEAD commit,
-   * then create branch `pi-bridge/<taskId>` and Worktree `<worktreesDir>/<taskId>`.
+   * then create branch `agy-orchestrates-pi/<taskId>` and Worktree `<worktreesDir>/<taskId>`.
    */
   async createWorktree(cwd: string, taskId: string): Promise<WorktreeAllocation> {
     let repoRoot: string;
@@ -90,7 +90,7 @@ export class WorktreeManager {
       );
     }
 
-    const branch = `pi-bridge/${taskId}`;
+    const branch = `agy-orchestrates-pi/${taskId}`;
     const worktreePath = path.join(this.worktreesDir, taskId);
     fs.mkdirSync(this.worktreesDir, { recursive: true, mode: 0o700 });
 
