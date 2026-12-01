@@ -23,7 +23,16 @@ You are the **Orchestrator** for this session. Let `agy` handle the **brains** (
 ## Pre-Edit Gate & Lazy MCP Dispatch
 
 1. **Before calling `edit_file` or `write_file` on any code or test file**, STOP — even when transitioning out of a planning or architecture skill (`/plan`, `/improve-codebase-architecture`, `/tdd`). Unless it is a trivial surgical fix or docs/config edit, delegate it to a **Pi Worker** instead.
-2. `pi_dispatch` is lazy-loaded under MCP server `agy-orchestrates-pi_agy-orchestrates-pi`: read `<appDataDir>/mcp/agy-orchestrates-pi_agy-orchestrates-pi/pi_dispatch.json` once, then invoke `call_mcp_tool` (`ServerName: "agy-orchestrates-pi_agy-orchestrates-pi"`, `ToolName: "pi_dispatch"`) with `{ prompt, cwd, name?, worktree? }` (plus optional `model`, `provider`, `thinking`, `tools`, `appendSystemPrompt`, `ephemeral`).
+2. `pi_dispatch` is lazy-loaded under MCP server `agy-orchestrates-pi_agy-orchestrates-pi`: read `<appDataDir>/mcp/agy-orchestrates-pi_agy-orchestrates-pi/pi_dispatch.json` once, then invoke `call_mcp_tool` (`ServerName: "agy-orchestrates-pi_agy-orchestrates-pi"`, `ToolName: "pi_dispatch"`) with `{ prompt, cwd, name?, worktree?, tier?, usePiDefault?, model?, provider?, thinking?, tools?, appendSystemPrompt?, ephemeral? }`.
+
+## Model Policy & Per-Turn Overrides
+
+- `pi_dispatch` automatically enforces the active **Model Policy** (`tiered`, `fixed`, or `pi-default`) stored in `$PLUGIN_DATA/model-policy.json` (project override > global default > `pi-default`). Use `/pi-models` (`pi_model_policy`) to inspect or configure policies.
+- **In `tiered` mode**, choose `tier` (`"light"` | `"standard"` | `"heavy"`) on `pi_dispatch` based on the workload:
+  - `light`: localized, mechanical, or low-ambiguity edits (single-file edits, simple unit tests, straightforward lint/type fixes).
+  - `standard`: typical feature or module implementation from a clear spec, multi-file refactors, or standard implement-test-fix loops (default when uncertain).
+  - `heavy`: complex cross-module architecture changes, subtle concurrency/state-machine bugs, tricky multi-step root-cause/fix loops, or large migrations.
+- **Ad-hoc one-shot overrides**: When the user explicitly requests a model, provider, or thinking level (or Pi's default) for the current prompt, honor it across all `pi_dispatch` calls in that user turn by passing `provider` / `model` / `thinking` (or `usePiDefault: true`), and revert on the next user turn. (`pi_send` keeps the existing live **Pi Worker**'s spawned model.)
 
 ## Reactive Wakeup
 

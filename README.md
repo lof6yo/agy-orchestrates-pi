@@ -2,7 +2,7 @@
 
 An Antigravity plugin that lets an `agy` session act as the **Orchestrator** while delegating asynchronous coding, refactoring, debugging, and test-fix loops to stateful headless **Pi Workers** (`pi --mode rpc`).
 
-See [GLOSSARY.md](./GLOSSARY.md) for canonical terminology and [ADR-0001](./docs/adr/0001-hybrid-mcp-and-waiter-architecture.md) for the hybrid MCP + waiter + `Stop` hook architecture.
+See [GLOSSARY.md](./GLOSSARY.md) for canonical terminology, [ADR-0001](./docs/adr/0001-hybrid-mcp-and-waiter-architecture.md) for the hybrid MCP + waiter + `Stop` hook architecture, and [ADR-0002](./docs/adr/0002-model-policy-storage-and-mcp-tool.md) for **Model Policy** storage and MCP tool design.
 
 ## Prerequisites
 
@@ -38,16 +38,17 @@ agy plugin validate --strict .
 1. **MCP Server (`dist/mcp-server.js`)**: Runs outside `agy`'s `run_command` sandbox via `mcp_config.json` (`${PLUGIN_ROOT}/dist/mcp-server.js`). Owns `pi --mode rpc` subprocesses, handles JSONL framing and `extension_ui_request` dialogs, manages optional git **Worktrees**, and persists atomic task state.
 2. **Sandbox-Safe Waiter (`dist/waiter.js`)**: Staged to `<stateDir>/bin/wait.mjs` on MCP startup. `pi_dispatch`, `pi_send`, and `pi_respond` return a ready-to-run `waitCommand` so `agy` can sleep via background `run_command` (`WaitMsBeforeAsync: 500`) and receive a native reactive **Wakeup** without busy-polling or sandbox bypass prompts.
 3. **Stop Hook Safety Net (`hooks.json` -> `dist/stop-hook.js`)**: Blocks accidental turn termination (`decision: "continue"`) only when `fullyIdle === true` and matching workspace tasks are still `running` or `needs_input`. Allows normal sleep while a background waiter is active (`fullyIdle === false`).
-4. **Always-On Rules & Skill**: `rules/AGENTS.md` establishes the **Orchestrator** / **Pi Worker** workflow automatically; `skills/pi-orchestrator/SKILL.md` provides the full runbook.
+4. **Always-On Rules & Skills**: `rules/AGENTS.md` establishes the **Orchestrator** / **Pi Worker** workflow automatically; `skills/pi-orchestrator/SKILL.md` provides the full runbook, and `skills/pi-models/SKILL.md` exposes `/pi-models` for managing **Model Policy** settings.
 
 ### Exposed MCP Tools
 
-- `pi_dispatch` — Start an asynchronous **Delegation Task** (with optional `worktree: true`, `model`, `provider`, `thinking`, `tools`, `appendSystemPrompt`, `ephemeral`)
+- `pi_dispatch` — Start an asynchronous **Delegation Task** (with optional `worktree: true`, `tier`, `usePiDefault`, `model`, `provider`, `thinking`, `tools`, `appendSystemPrompt`, `ephemeral`)
 - `pi_send` — Send a follow-up prompt or mid-run `steer` / `follow_up` message in the same Pi session
 - `pi_respond` — Answer or cancel a blocking `extension_ui_request` (`select`, `confirm`, `input`, `editor`) when status is `needs_input`
-- `pi_status` — Inspect a single task (including git worktree diff stats) or list tasks filtered by workspace `cwd`
+- `pi_status` — Inspect a single task (including git worktree diff stats and resolved `modelPolicy`) or list tasks filtered by workspace `cwd`
 - `pi_abort` — Abort an active run while keeping the worker alive, or set `terminate: true` to stop the subprocess
 - `pi_cleanup` — Gracefully shut down idle/finished workers and optionally remove allocated **Worktrees** and branches
+- `pi_model_policy` — Inspect (`get`), save (`set`), or remove (`clear`) project and global **Model Policy** settings (`tiered`, `fixed`, `pi-default`) with best-effort `pi --list-models` discovery
 
 ## When to Delegate ("Brains vs. Lifting")
 
@@ -71,11 +72,18 @@ It defaults to **`"ask"`** (prompting you to delegate via `pi_dispatch` or appro
 | :--- | :--- | :--- |
 | `PI_BIN` | Explicit path or command for the `pi` executable | Auto-resolved from `PATH`, `~/.local/bin/pi`, `~/.pi/agent/bin/pi` |
 | `AGY_ORCHESTRATES_PI_STATE_DIR` | Shared runtime directory for task snapshots, staged waiter script, logs, and worktrees | `/tmp/agy-orchestrates-pi-<uid>` |
+| `AGY_ORCHESTRATES_PI_MODEL_POLICY_FILE` | Explicit path override for persisted **Model Policy** settings | `$PLUGIN_DATA/model-policy.json` (fallback `~/.gemini/antigravity-cli/plugin_data/agy-orchestrates-pi/model-policy.json`) |
 
-### Pi Worker Provider, Model, and Thinking
+### Pi Worker Provider, Model, and Thinking (`/pi-models`)
 
-- **Defaults**: When `provider`, `model`, and `thinking` are omitted from `pi_dispatch`, `agy-orchestrates-pi` spawns `pi --mode rpc` without those flags so **Pi Workers** inherit your local `pi` CLI configuration.
-- **Per-task overrides**: Pass `provider` (`--provider`), `model` (`--model`), or `thinking` (`"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, mapped to `--thinking`) on `pi_dispatch` — for example by asking `agy` in chat (*"delegate this to pi using model X with high thinking"*) or specifying preferred defaults in your project `AGENTS.md` / `~/.gemini/config/GEMINI.md`.
+Use `/pi-models` in chat (bare for interactive inspection and configuration, or with inline arguments like `/pi-models status` or `/pi-models project pi-default`) to configure the **Model Policy** for your current project or global defaults:
+
+- **Modes**:
+  - `tiered`: Configure three workload tiers (`light`, `standard`, `heavy`), each with optional `provider`, `model`, and `thinking` (`"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`). The **Orchestrator** passes `tier` on `pi_dispatch` based on task complexity (defaulting to `standard` when omitted).
+  - `fixed`: Pin a single `provider`, `model`, and/or `thinking` slot applied to every **Pi Worker**.
+  - `pi-default`: Omit `--provider`, `--model`, and `--thinking` so **Pi Workers** inherit your local `pi` CLI configuration (also the baseline before any policy is saved).
+- **Scopes & persistence**: Project policies are stored in `$PLUGIN_DATA/model-policy.json` keyed by canonical main git repository root (so subdirectories and **Worktrees** share one policy without dirtying target repositories). Setting a project to `pi-default` explicitly overrides a `tiered` or `fixed` global default, while `clear` removes the project entry so it inherits the global default again. Any omitted `provider`/`model`/`thinking` inside a slot falls back to Pi's own defaults.
+- **Per-turn ad-hoc overrides**: Asking `agy` in chat for a specific model, provider, or thinking level (or passing `usePiDefault: true` for a one-shot bypass) overrides the active **Model Policy** across all `pi_dispatch` calls in that user turn and reverts on the next turn. Overriding `thinking` alone keeps the active slot's `provider` and `model`; overriding `model` without `provider` clears any inherited policy `provider`.
 - **Spawn-time scope**: Overrides apply when `pi_dispatch` spawns a worker; they cannot be changed mid-session via `pi_send` (dispatch a new worker instead).
 
 ## Development

@@ -78,12 +78,20 @@ For concurrent coding tasks in the same git repository:
    - Safe cleanup: `pi_cleanup({ taskId, removeWorktree: true, deleteBranch: true })`
    - Discard unmerged/dirty changes: add `force: true`.
 
-## 6. Per-Task Overrides, Abort, and Cleanup
+## 6. Model Policy, Per-Task Overrides, Abort, and Cleanup
 
-- **Overrides on `pi_dispatch`**:
-  - `model`: Pi `--model` pattern override
-  - `provider`: Pi `--provider` override
-  - `thinking`: `"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`
+- **Model Policy (`/pi-models` / `pi_model_policy`)**:
+  - `pi_dispatch` resolves the effective **Model Policy** (`project` > `global` > `pi-default` baseline) automatically at spawn time and returns the resolved `modelPolicy` metadata (`scope`, `mode`, `tier`, `provider`, `model`, `thinking`, `overridden`) on both `pi_dispatch` and `pi_status`.
+  - Use `pi_model_policy` (`action: "get" | "set" | "clear"`, `scope: "project" | "global"`, `cwd`, `policy`, `includeAvailableModels`) to inspect or update policies.
+  - **Workload tiers (`tiered` mode)**: pass `tier` on `pi_dispatch` (defaults to `"standard"` when omitted):
+    - `"light"`: localized, mechanical, or low-ambiguity edits (single-file changes, simple unit tests, straightforward lint/type fixes).
+    - `"standard"`: typical feature/module implementation from a clear spec, multi-file refactors, standard implement-test-fix loops.
+    - `"heavy"`: complex cross-module architecture changes, subtle concurrency/state-machine bugs, tricky root-cause/fix loops, or large migrations.
+- **Ad-hoc per-turn overrides on `pi_dispatch`**:
+  - Explicit `provider`, `model`, or `thinking` (`"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`) apply across all `pi_dispatch` calls in that user turn and revert on the next turn. Overriding `thinking` alone preserves the active policy slot's `provider` and `model`; overriding `model` without `provider` clears any inherited policy `provider`.
+  - `usePiDefault: true`: one-shot bypass back to Pi's own defaults even when `fixed` or `tiered` mode is active.
+  - Note: spawn-time overrides cannot be changed mid-session via `pi_send` (dispatch a new **Pi Worker** if a different model is needed).
+- **Other `pi_dispatch` options**:
   - `tools`: allowlist or `+name` / `-name` modifiers
   - `appendSystemPrompt`: extra instructions or prompt file path
   - `ephemeral: true`: pass `--no-session` for one-off tasks
