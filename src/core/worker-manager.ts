@@ -13,9 +13,12 @@ import type {
 import {
   clearModelPolicy,
   getModelPolicyState,
+  resolveModelPolicyForDispatch,
   setModelPolicy,
   type ModelPolicyScope,
   type ModelPolicyState,
+  type ModelTier,
+  type ResolvedModelPolicy,
 } from "./model-policy.ts";
 import {
   initTask,
@@ -42,6 +45,8 @@ export interface DispatchParams {
   prompt: string;
   cwd?: string;
   name?: string;
+  tier?: ModelTier;
+  usePiDefault?: boolean;
   model?: string;
   provider?: string;
   thinking?: ThinkingLevel;
@@ -65,6 +70,7 @@ export interface DispatchResult {
   startedAt: string;
   updatedAt: string;
   waitCommand: string;
+  modelPolicy: ResolvedModelPolicy;
 }
 
 export type TaskStatusResult = TaskSnapshot & Partial<WorktreeSummary>;
@@ -191,6 +197,17 @@ export class WorkerManager {
       throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
     }
 
+    // Resolve the Model Policy before allocating a worktree so a corrupt policy
+    // file fails fast without leaving an orphan worktree or branch behind.
+    const { policy: modelPolicy, spawn: modelSpawn } = await resolveModelPolicyForDispatch({
+      cwd: requestedCwd,
+      tier: params.tier,
+      provider: params.provider,
+      model: params.model,
+      thinking: params.thinking,
+      usePiDefault: params.usePiDefault,
+    });
+
     const taskId = `task-${crypto.randomBytes(4).toString("hex")}`;
     let allocation: WorktreeAllocation | null = null;
     if (params.worktree) {
@@ -203,9 +220,9 @@ export class WorkerManager {
       client = PiRpcClient.spawn({
         cwd: workerCwd,
         name: params.name,
-        model: params.model,
-        provider: params.provider,
-        thinking: params.thinking,
+        model: modelSpawn.model,
+        provider: modelSpawn.provider,
+        thinking: modelSpawn.thinking,
         tools: params.tools,
         appendSystemPrompt: params.appendSystemPrompt,
         ephemeral: params.ephemeral,
@@ -230,6 +247,7 @@ export class WorkerManager {
         cwd: workerCwd,
         pid: client.pid,
         name: params.name,
+        modelPolicy,
         ...(allocation
           ? {
               workspaceCwd: requestedCwd,
@@ -280,6 +298,7 @@ export class WorkerManager {
       startedAt: snap.startedAt,
       updatedAt: snap.updatedAt,
       waitCommand: this.buildTaskWaitCommand(snap),
+      modelPolicy,
     };
   }
 

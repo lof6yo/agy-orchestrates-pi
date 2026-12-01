@@ -14,11 +14,11 @@ const DEFAULT_DISCOVERY_TIMEOUT_MS = 2_500;
 const MAX_DISCOVERY_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 export type ModelPolicyMode = "tiered" | "fixed" | "pi-default";
-export type ModelTier = "light" | "standard" | "heavy";
 export type ModelPolicyScope = "project" | "global";
 export type EffectiveModelPolicyScope = "project" | "global" | "default";
 
-export const MODEL_TIERS: readonly ModelTier[] = ["light", "standard", "heavy"];
+export const MODEL_TIERS = ["light", "standard", "heavy"] as const;
+export type ModelTier = (typeof MODEL_TIERS)[number];
 
 /** A partially specified provider/model/thinking assignment for a Pi Worker. */
 export interface ModelSlot {
@@ -93,6 +93,33 @@ export interface DiscoverPiModelsOptions {
   piBin?: string;
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
+}
+
+/** Effective Model Policy plus any ad-hoc overrides resolved for one Pi Worker spawn. */
+export interface ResolvedModelPolicy {
+  scope: EffectiveModelPolicyScope;
+  mode: ModelPolicyMode;
+  tier?: ModelTier;
+  provider?: string;
+  model?: string;
+  thinking?: ThinkingLevel;
+  overridden: boolean;
+}
+
+export interface ResolveModelPolicyForDispatchParams {
+  cwd?: string;
+  tier?: ModelTier;
+  provider?: string;
+  model?: string;
+  thinking?: ThinkingLevel;
+  usePiDefault?: boolean;
+  env?: Readonly<Record<string, string | undefined>>;
+}
+
+export interface ResolveModelPolicyForDispatchResult {
+  policy: ResolvedModelPolicy;
+  /** Flags to pass to `pi --mode rpc`; empty for `pi-default` and `usePiDefault`. */
+  spawn: ModelSlot;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -365,6 +392,81 @@ export function writeModelPolicyDocument(
     }
     throw new Error(`Unable to write Model Policy file at ${storagePath}: ${errorMessage(error)}`);
   }
+}
+
+function normalizeOverride(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed !== undefined && trimmed.length > 0 ? trimmed : undefined;
+}
+
+/**
+ * Resolve the Model Policy slot that applies to one `pi_dispatch` call.
+ *
+ * Precedence: project policy > global policy > `pi-default` baseline. Ad-hoc
+ * `provider`/`model`/`thinking` overrides are merged over the active slot;
+ * `usePiDefault` bypasses the policy entirely for a one-shot Pi-default spawn.
+ */
+export async function resolveModelPolicyForDispatch(
+  params: ResolveModelPolicyForDispatchParams = {},
+): Promise<ResolveModelPolicyForDispatchResult> {
+  const state = await getModelPolicyState({ cwd: params.cwd, env: params.env });
+
+  if (params.usePiDefault === true) {
+    return {
+      policy: {
+        scope: state.effectiveScope,
+        mode: state.effective.mode,
+        overridden: true,
+      },
+      spawn: {},
+    };
+  }
+
+  let baseSlot: ModelSlot = {};
+  let resolvedTier: ModelTier | undefined;
+  if (state.effective.mode === "tiered") {
+    resolvedTier = params.tier ?? "standard";
+    baseSlot = state.effective.tiers[resolvedTier] ?? {};
+  } else if (state.effective.mode === "fixed") {
+    baseSlot = state.effective.fixed;
+  }
+
+  const overrideProvider = normalizeOverride(params.provider);
+  const overrideModel = normalizeOverride(params.model);
+  const overrideThinking = params.thinking;
+  const overridden =
+    overrideProvider !== undefined ||
+    overrideModel !== undefined ||
+    overrideThinking !== undefined;
+
+  let provider: string | undefined;
+  let model: string | undefined;
+  if (overrideModel !== undefined && overrideProvider === undefined) {
+    // An ad-hoc model alone must not silently inherit an incompatible provider.
+    provider = undefined;
+    model = overrideModel;
+  } else {
+    provider = overrideProvider ?? baseSlot.provider;
+    model = overrideModel ?? baseSlot.model;
+  }
+  const thinking = overrideThinking ?? baseSlot.thinking;
+
+  return {
+    policy: {
+      scope: state.effectiveScope,
+      mode: state.effective.mode,
+      ...(resolvedTier !== undefined ? { tier: resolvedTier } : {}),
+      ...(provider !== undefined ? { provider } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(thinking !== undefined ? { thinking } : {}),
+      overridden,
+    },
+    spawn: {
+      ...(provider !== undefined ? { provider } : {}),
+      ...(model !== undefined ? { model } : {}),
+      ...(thinking !== undefined ? { thinking } : {}),
+    },
+  };
 }
 
 /** Return the resolved effective Model Policy state plus stored global/project entries. */

@@ -1,4 +1,5 @@
 import type { PiExitInfo } from "../rpc/pi-rpc-client.ts";
+import type { ResolvedModelPolicy } from "./model-policy.ts";
 import {
   isBlockingUiMethod,
   type AgentMessageLike,
@@ -62,6 +63,7 @@ export interface TaskSnapshot {
   repoRoot?: string;
   worktreePath?: string;
   branch?: string;
+  modelPolicy?: ResolvedModelPolicy;
   status: TaskStatus;
   pid: number | null;
   startedAt: string;
@@ -91,6 +93,7 @@ export interface InitTaskParams {
   repoRoot?: string;
   worktreePath?: string;
   branch?: string;
+  modelPolicy?: ResolvedModelPolicy;
   now?: string;
 }
 
@@ -147,6 +150,7 @@ export function initTask(params: InitTaskParams): TaskState {
       ...(params.repoRoot ? { repoRoot: params.repoRoot } : {}),
       ...(params.worktreePath ? { worktreePath: params.worktreePath } : {}),
       ...(params.branch ? { branch: params.branch } : {}),
+      ...(params.modelPolicy ? { modelPolicy: params.modelPolicy } : {}),
       status: "running",
       pid: params.pid,
       startedAt: now,

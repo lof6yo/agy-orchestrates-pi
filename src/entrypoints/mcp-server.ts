@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { MODEL_TIERS } from "../core/model-policy.ts";
 import { WorkerManager } from "../core/worker-manager.ts";
 import { THINKING_LEVELS } from "../rpc/rpc-types.ts";
 
@@ -70,6 +71,18 @@ export function createAgyOrchestratesPiServer(manager: WorkerManager = new Worke
           .optional()
           .describe("Working directory for the Pi Worker (defaults to current working directory)."),
         name: z.string().min(1).optional().describe("Optional display name for the task."),
+        tier: z
+          .enum(MODEL_TIERS)
+          .optional()
+          .describe(
+            'Optional workload tier for tiered Model Policies (defaults to "standard").',
+          ),
+        usePiDefault: z
+          .boolean()
+          .optional()
+          .describe(
+            "When true, bypass the Model Policy for this task and let Pi use its own provider/model/thinking defaults.",
+          ),
         model: z.string().min(1).optional().describe("Optional Pi --model pattern override."),
         provider: z.string().min(1).optional().describe("Optional Pi --provider override."),
         thinking: ThinkingSchema.optional().describe("Optional Pi --thinking level override."),
