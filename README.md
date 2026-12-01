@@ -72,6 +72,12 @@ It defaults to **`"ask"`** (prompting you to delegate via `pi_dispatch` or appro
 | `PI_BIN` | Explicit path or command for the `pi` executable | Auto-resolved from `PATH`, `~/.local/bin/pi`, `~/.pi/agent/bin/pi` |
 | `AGY_ORCHESTRATES_PI_STATE_DIR` | Shared runtime directory for task snapshots, staged waiter script, logs, and worktrees | `/tmp/agy-orchestrates-pi-<uid>` |
 
+### Pi Worker Provider, Model, and Thinking
+
+- **Defaults**: When `provider`, `model`, and `thinking` are omitted from `pi_dispatch`, `agy-orchestrates-pi` spawns `pi --mode rpc` without those flags so **Pi Workers** inherit your local `pi` CLI configuration.
+- **Per-task overrides**: Pass `provider` (`--provider`), `model` (`--model`), or `thinking` (`"off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"`, mapped to `--thinking`) on `pi_dispatch` — for example by asking `agy` in chat (*"delegate this to pi using model X with high thinking"*) or specifying preferred defaults in your project `AGENTS.md` / `~/.gemini/config/GEMINI.md`.
+- **Spawn-time scope**: Overrides apply when `pi_dispatch` spawns a worker; they cannot be changed mid-session via `pi_send` (dispatch a new worker instead).
+
 ## Development
 
 ```bash
