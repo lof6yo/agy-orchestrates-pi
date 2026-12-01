@@ -451,21 +451,21 @@ export async function resolveModelPolicyForDispatch(
   }
   const thinking = overrideThinking ?? baseSlot.thinking;
 
+  const spawn: ModelSlot = {
+    ...(provider !== undefined ? { provider } : {}),
+    ...(model !== undefined ? { model } : {}),
+    ...(thinking !== undefined ? { thinking } : {}),
+  };
+
   return {
     policy: {
       scope: state.effectiveScope,
       mode: state.effective.mode,
       ...(resolvedTier !== undefined ? { tier: resolvedTier } : {}),
-      ...(provider !== undefined ? { provider } : {}),
-      ...(model !== undefined ? { model } : {}),
-      ...(thinking !== undefined ? { thinking } : {}),
+      ...spawn,
       overridden,
     },
-    spawn: {
-      ...(provider !== undefined ? { provider } : {}),
-      ...(model !== undefined ? { model } : {}),
-      ...(thinking !== undefined ? { thinking } : {}),
-    },
+    spawn,
   };
 }
 

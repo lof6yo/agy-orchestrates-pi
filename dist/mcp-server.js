@@ -22249,21 +22249,20 @@ async function resolveModelPolicyForDispatch(params = {}) {
     model = overrideModel ?? baseSlot.model;
   }
   const thinking = overrideThinking ?? baseSlot.thinking;
+  const spawn2 = {
+    ...provider !== void 0 ? { provider } : {},
+    ...model !== void 0 ? { model } : {},
+    ...thinking !== void 0 ? { thinking } : {}
+  };
   return {
     policy: {
       scope: state.effectiveScope,
       mode: state.effective.mode,
       ...resolvedTier !== void 0 ? { tier: resolvedTier } : {},
-      ...provider !== void 0 ? { provider } : {},
-      ...model !== void 0 ? { model } : {},
-      ...thinking !== void 0 ? { thinking } : {},
+      ...spawn2,
       overridden
     },
-    spawn: {
-      ...provider !== void 0 ? { provider } : {},
-      ...model !== void 0 ? { model } : {},
-      ...thinking !== void 0 ? { thinking } : {}
-    }
+    spawn: spawn2
   };
 }
 async function getModelPolicyState(params = {}) {
@@ -23379,6 +23378,13 @@ var WorktreeManager = class {
 };
 
 // src/core/worker-manager.ts
+function requireDirectory(cwd) {
+  const resolvedCwd = path6.resolve(cwd);
+  if (!fs5.existsSync(resolvedCwd) || !fs5.statSync(resolvedCwd).isDirectory()) {
+    throw new Error(`Working directory does not exist or is not a directory: ${resolvedCwd}`);
+  }
+  return resolvedCwd;
+}
 function extractWorktreeRef(snapshot) {
   if (!snapshot.repoRoot || !snapshot.worktreePath || !snapshot.branch) {
     return null;
@@ -23400,10 +23406,7 @@ var WorkerManager = class {
   }
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
   async dispatch(params) {
-    const requestedCwd = path6.resolve(params.cwd ?? process.cwd());
-    if (!fs5.existsSync(requestedCwd) || !fs5.statSync(requestedCwd).isDirectory()) {
-      throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
-    }
+    const requestedCwd = requireDirectory(params.cwd ?? process.cwd());
     const { policy: modelPolicy, spawn: modelSpawn } = await resolveModelPolicyForDispatch({
       cwd: requestedCwd,
       tier: params.tier,
@@ -23674,7 +23677,9 @@ var WorkerManager = class {
    * Inspect, persist, or clear the Model Policy for the current project or global scope.
    */
   async manageModelPolicy(params) {
-    this.validatePolicyCwd(params.cwd);
+    if (params.cwd !== void 0) {
+      requireDirectory(params.cwd);
+    }
     switch (params.action) {
       case "get": {
         const state = await getModelPolicyState({
@@ -23713,15 +23718,6 @@ var WorkerManager = class {
       })
     );
     await Promise.all(closing);
-  }
-  validatePolicyCwd(cwd) {
-    if (!cwd) return;
-    const resolvedCwd = path6.resolve(cwd);
-    if (!fs5.existsSync(resolvedCwd) || !fs5.statSync(resolvedCwd).isDirectory()) {
-      throw new Error(
-        `Working directory does not exist or is not a directory: ${resolvedCwd}`
-      );
-    }
   }
   buildTaskWaitCommand(snapshot) {
     return this.store.buildWaitCommand(snapshot.workspaceCwd ?? snapshot.cwd, [snapshot.taskId]);

@@ -165,6 +165,15 @@ interface ManagedWorker {
   settledListeners: Set<() => void>;
 }
 
+/** Resolve `cwd` and fail fast unless it names an existing directory. */
+function requireDirectory(cwd: string): string {
+  const resolvedCwd = path.resolve(cwd);
+  if (!fs.existsSync(resolvedCwd) || !fs.statSync(resolvedCwd).isDirectory()) {
+    throw new Error(`Working directory does not exist or is not a directory: ${resolvedCwd}`);
+  }
+  return resolvedCwd;
+}
+
 function extractWorktreeRef(snapshot: TaskSnapshot): WorktreeRef | null {
   if (!snapshot.repoRoot || !snapshot.worktreePath || !snapshot.branch) {
     return null;
@@ -192,10 +201,7 @@ export class WorkerManager {
 
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
   async dispatch(params: DispatchParams): Promise<DispatchResult> {
-    const requestedCwd = path.resolve(params.cwd ?? process.cwd());
-    if (!fs.existsSync(requestedCwd) || !fs.statSync(requestedCwd).isDirectory()) {
-      throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
-    }
+    const requestedCwd = requireDirectory(params.cwd ?? process.cwd());
 
     // Resolve the Model Policy before allocating a worktree so a corrupt policy
     // file fails fast without leaving an orphan worktree or branch behind.
@@ -520,7 +526,9 @@ export class WorkerManager {
    * Inspect, persist, or clear the Model Policy for the current project or global scope.
    */
   async manageModelPolicy(params: ModelPolicyParams): Promise<ModelPolicyResult> {
-    this.validatePolicyCwd(params.cwd);
+    if (params.cwd !== undefined) {
+      requireDirectory(params.cwd);
+    }
 
     switch (params.action) {
       case "get": {
@@ -560,16 +568,6 @@ export class WorkerManager {
       w.client.close().catch(() => {}),
     );
     await Promise.all(closing);
-  }
-
-  private validatePolicyCwd(cwd?: string): void {
-    if (!cwd) return;
-    const resolvedCwd = path.resolve(cwd);
-    if (!fs.existsSync(resolvedCwd) || !fs.statSync(resolvedCwd).isDirectory()) {
-      throw new Error(
-        `Working directory does not exist or is not a directory: ${resolvedCwd}`,
-      );
-    }
   }
 
   private buildTaskWaitCommand(snapshot: TaskSnapshot): string {
