@@ -35,17 +35,37 @@ agy plugin validate --strict .
 
 ## How It Works
 
+```mermaid
+sequenceDiagram
+    participant U as User (agy CLI)
+    participant O as Orchestrator (agy)
+    participant M as MCP Server (dist/mcp-server.js)
+    participant P as Pi Worker (pi --mode rpc)
+    participant W as Waiter (wait.mjs)
+
+    U->>O: Request feature / refactor / fix
+    O->>M: pi_dispatch(prompt, cwd, tier?, worktree?)
+    M->>P: Spawn & send prompt (JSONL)
+    M-->>O: taskId, modelPolicy, waitCommand
+    O->>W: run_command(waitCommand, WaitMsBeforeAsync: 500)
+    Note over O,W: Orchestrator sleeps; waiter streams progress to stderr
+    P-->>M: tool_execution_* / agent_settled / extension_ui_request
+    W-->>O: Reactive Wakeup (compact JSON + summary)
+    O->>M: pi_status / pi_respond / pi_send / pi_cleanup
+    O-->>U: Review table, verified diff & summary
+```
+
 1. **MCP Server (`dist/mcp-server.js`)**: Runs outside `agy`'s `run_command` sandbox via `mcp_config.json` (`${PLUGIN_ROOT}/dist/mcp-server.js`). Owns `pi --mode rpc` subprocesses, handles JSONL framing and `extension_ui_request` dialogs, manages optional git **Worktrees**, and persists atomic task state.
-2. **Sandbox-Safe Waiter (`dist/waiter.js`)**: Staged to `<stateDir>/bin/wait.mjs` on MCP startup. `pi_dispatch`, `pi_send`, and `pi_respond` return a ready-to-run `waitCommand` so `agy` can sleep via background `run_command` (`WaitMsBeforeAsync: 500`) and receive a native reactive **Wakeup** without busy-polling or sandbox bypass prompts.
+2. **Sandbox-Safe Waiter (`dist/waiter.js`)**: Staged to `<stateDir>/bin/wait.mjs` on MCP startup. `pi_dispatch`, `pi_send`, and `pi_respond` return a ready-to-run `waitCommand` so `agy` can sleep via background `run_command` (`WaitMsBeforeAsync: 500`) and receive a native reactive **Wakeup** without busy-polling or sandbox bypass prompts. While waiting, `wait.mjs` streams single-line progress updates to stderr and emits compact JSON on stdout (`--verbose` for raw snapshots).
 3. **Stop Hook Safety Net (`hooks.json` -> `dist/stop-hook.js`)**: Blocks accidental turn termination (`decision: "continue"`) only when `fullyIdle === true` and matching workspace tasks are still `running` or `needs_input`. Allows normal sleep while a background waiter is active (`fullyIdle === false`).
-4. **Always-On Rules & Skills**: `rules/AGENTS.md` establishes the **Orchestrator** / **Pi Worker** workflow automatically; `skills/pi-orchestrator/SKILL.md` provides the full runbook, and `skills/pi-models/SKILL.md` exposes `/pi-models` for managing **Model Policy** settings.
+4. **Always-On Rules & Skills**: `rules/AGENTS.md` establishes the **Orchestrator** / **Pi Worker** workflow and `agy` CLI presentation conventions (`update_steps`, concise dispatch notes, review tables); `skills/pi-orchestrator/SKILL.md` provides the full runbook, and `skills/pi-models/SKILL.md` exposes `/pi-models` for managing **Model Policy** settings.
 
 ### Exposed MCP Tools
 
 - `pi_dispatch` — Start an asynchronous **Delegation Task** (with optional `worktree: true`, `tier`, `usePiDefault`, `model`, `provider`, `thinking`, `tools`, `appendSystemPrompt`, `ephemeral`)
 - `pi_send` — Send a follow-up prompt or mid-run `steer` / `follow_up` message in the same Pi session
 - `pi_respond` — Answer or cancel a blocking `extension_ui_request` (`select`, `confirm`, `input`, `editor`) when status is `needs_input`
-- `pi_status` — Inspect a single task (including git worktree diff stats and resolved `modelPolicy`) or list tasks filtered by workspace `cwd`
+- `pi_status` — Inspect a single task (including `durationMs`, git worktree diff stats, and resolved `modelPolicy`) or list compact task summaries filtered by workspace `cwd` (pass `verbose: true` for full `recentTools` and `lastAssistantText`)
 - `pi_abort` — Abort an active run while keeping the worker alive, or set `terminate: true` to stop the subprocess
 - `pi_cleanup` — Gracefully shut down idle/finished workers and optionally remove allocated **Worktrees** and branches
 - `pi_model_policy` — Inspect (`get`), save (`set`), or remove (`clear`) project and global **Model Policy** settings (`tiered`, `fixed`, `pi-default`) with best-effort `pi --list-models` discovery

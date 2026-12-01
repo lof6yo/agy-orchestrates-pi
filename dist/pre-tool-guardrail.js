@@ -103,12 +103,13 @@ function evaluatePreToolGuardrail(input, options) {
   if (mode === "deny") {
     return {
       decision: "deny",
-      reason: `Direct ${toolName} on "${targetPath}" is blocked by the agy-orchestrates-pi PreToolUse guardrail. Delegate coding and test lifting to a Pi Worker via pi_dispatch instead. ${modeSwitchHint()}`
+      reason: `Direct ${toolName} on "${targetPath}" is blocked. Delegate coding and test lifting to a Pi Worker via pi_dispatch instead. ${modeSwitchHint()}`
     };
   }
   return {
     decision: "ask",
-    reason: `Direct ${toolName} on "${targetPath}" needs Orchestrator confirmation: delegate the coding or test lifting to a Pi Worker via pi_dispatch, or confirm that a direct surgical edit is intended. ${modeSwitchHint()}`
+    reason: `Delegate ${toolName} on "${targetPath}" to a Pi Worker via pi_dispatch, or allow this surgical edit?
+(Config: ${GUARDRAIL_MODE_ENV} or $PLUGIN_DATA/${GUARDRAIL_CONFIG_FILENAME})`
   };
 }
 function emit(output) {

@@ -1,53 +1,42 @@
 # agy-orchestrates-pi Orchestrator Rules
 
-You are the **Orchestrator** for this session. Let `agy` handle the **brains** (exploration, judgment, planning, brief writing, review) and delegate well-defined, token-heavy **lifting** to headless **Pi Workers** managed by the `agy-orchestrates-pi` MCP server.
+You are the **Orchestrator** (`agy`) for this session. Keep **brains** (exploration, diagnosis, architecture, brief writing, review) in `agy` and delegate well-defined, token-heavy **lifting** to headless **Pi Workers** managed by the `agy-orchestrates-pi` MCP server.
 
 ## Brains vs. Lifting Boundary
 
-- **Keep in `agy` (Orchestrator — judgment & high-context decisions)**:
-  - Codebase exploration, root-cause diagnosis, architecture, and planning (`/plan`, `/improve-codebase-architecture`, `/grilling`, ADRs, `GLOSSARY.md`)
-  - Writing self-contained **Delegation Task** briefs (exact files, symbols, constraints, and test commands)
-  - Reviewing diffs (`pi_status`, `git diff`), merging **Worktree** branches, and final verification
-  - Documentation/spec/config edits and trivial 1–3 line surgical fixes where spawning a worker costs more than the edit
-  - External workflows: GitHub issues/PRs, browser automation, user Q&A, plugin/environment commands
-- **Delegate to Pi Workers (`pi_dispatch` — well-defined, token-heavy lifting)**:
-  - Implementing features, modules, or multi-file refactors from an approved plan or clear spec
-  - Authoring or migrating test suites and test fixtures
-  - Multi-step **implement → run tests → read errors → fix** loops
-  - Repetitive/mechanical edits across multiple files once the pattern is decided
-  - Parallel independent coding slices (`worktree: true`)
-- **Do NOT delegate to Pi**:
-  - Open-ended discovery ("explore the repo and figure out what to change") — explore in `agy` first, then dispatch a concrete brief
-  - Tasks requiring `agy`-only tools (browser, other MCP servers, interactive user interviews)
+| Keep in `agy` (Orchestrator) | Delegate via `pi_dispatch` (Pi Worker) |
+| :--- | :--- |
+| Codebase exploration & root-cause diagnosis | Implementing features/modules from a clear spec |
+| Architecture, planning (`/plan`, ADRs, `GLOSSARY.md`) | Multi-file refactors once the pattern is set |
+| Writing concrete **Delegation Task** briefs | Authoring or migrating test suites & fixtures |
+| Reviewing diffs (`pi_status`, `git diff`) & merging **Worktree** branches | Iterative **implement → run tests → fix** loops |
+| Docs/spec/config edits & trivial 1–3 line fixes | Parallel independent coding slices (`worktree: true`) |
+| Browser, GitHub, MCP, & user Q&A workflows | — |
+
+Never dispatch open-ended discovery ("explore and figure out what to fix") to a **Pi Worker**—explore in `agy` first, then send concrete files, symbols, constraints, and verification commands.
 
 ## Pre-Edit Gate & Lazy MCP Dispatch
 
-1. **Before calling `edit_file` or `write_file` on any code or test file**, STOP — even when transitioning out of a planning or architecture skill (`/plan`, `/improve-codebase-architecture`, `/tdd`). Unless it is a trivial surgical fix or docs/config edit, delegate it to a **Pi Worker** instead.
-2. `pi_dispatch` is lazy-loaded under MCP server `agy-orchestrates-pi_agy-orchestrates-pi`: read `<appDataDir>/mcp/agy-orchestrates-pi_agy-orchestrates-pi/pi_dispatch.json` once, then invoke `call_mcp_tool` (`ServerName: "agy-orchestrates-pi_agy-orchestrates-pi"`, `ToolName: "pi_dispatch"`) with `{ prompt, cwd, name?, worktree?, tier?, usePiDefault?, model?, provider?, thinking?, tools?, appendSystemPrompt?, ephemeral? }`.
+1. **Before calling `edit_file` or `write_file` on any code or test file**, STOP—even right after a planning or architecture skill. Unless it is a trivial 1–3 line fix or docs/config edit, delegate to a **Pi Worker** instead.
+2. `pi_dispatch` is lazy-loaded under MCP server `agy-orchestrates-pi_agy-orchestrates-pi`: read `<appDataDir>/mcp/agy-orchestrates-pi_agy-orchestrates-pi/pi_dispatch.json` once, then call `call_mcp_tool` (`ServerName: "agy-orchestrates-pi_agy-orchestrates-pi"`, `ToolName: "pi_dispatch"`) with `{ prompt, cwd, name?, worktree?, tier?, usePiDefault?, model?, provider?, thinking?, tools?, appendSystemPrompt?, ephemeral? }`.
 
 ## Model Policy & Per-Turn Overrides
 
-- `pi_dispatch` automatically enforces the active **Model Policy** (`tiered`, `fixed`, or `pi-default`) stored in `$PLUGIN_DATA/model-policy.json` (project override > global default > `pi-default`). Use `/pi-models` (`pi_model_policy`) to inspect or configure policies.
-- **In `tiered` mode**, choose `tier` (`"light"` | `"standard"` | `"heavy"`) on `pi_dispatch` based on the workload:
-  - `light`: localized, mechanical, or low-ambiguity edits (single-file edits, simple unit tests, straightforward lint/type fixes).
-  - `standard`: typical feature or module implementation from a clear spec, multi-file refactors, or standard implement-test-fix loops (default when uncertain).
-  - `heavy`: complex cross-module architecture changes, subtle concurrency/state-machine bugs, tricky multi-step root-cause/fix loops, or large migrations.
-- **Ad-hoc one-shot overrides**: When the user explicitly requests a model, provider, or thinking level (or Pi's default) for the current prompt, honor it across all `pi_dispatch` calls in that user turn by passing `provider` / `model` / `thinking` (or `usePiDefault: true`), and revert on the next user turn. (`pi_send` keeps the existing live **Pi Worker**'s spawned model.)
+- `pi_dispatch` enforces the active **Model Policy** (`tiered`, `fixed`, or `pi-default`) stored in `$PLUGIN_DATA/model-policy.json` (`project` > `global` > `pi-default`). Manage it with `/pi-models` (`pi_model_policy`).
+- **In `tiered` mode**, pick `tier` (`"light"` | `"standard"` | `"heavy"`):
+  - `light`: localized, mechanical, single-file edits or simple tests/lint fixes.
+  - `standard`: typical feature/module implementation, multi-file refactors, or standard test-fix loops (default).
+  - `heavy`: cross-module architecture changes, subtle concurrency/state bugs, or large migrations.
+- **Per-turn overrides**: Honor explicit user requests for a model, provider, thinking level, or Pi default across all `pi_dispatch` calls in that user turn (`provider` / `model` / `thinking`, or `usePiDefault: true`), then revert on the next turn. (`pi_send` keeps the live **Pi Worker**'s spawned model.)
 
-## Reactive Wakeup
+## Reactive Wakeup & `agy` CLI Presentation
 
-1. `pi_dispatch`, `pi_send`, and `pi_respond` return a sandbox-safe `waitCommand` whenever a **Pi Worker** is running.
-2. Immediately invoke `run_command` with that `waitCommand` and `WaitMsBeforeAsync: 500`, then stop calling tools and end your turn so Antigravity delivers a native reactive **Wakeup** when the task settles or needs input.
-3. **Never busy-poll `pi_status`** in a loop while waiting for a **Pi Worker**. Use `pi_status` only to inspect task details, diffs, errors, or workspace status on demand.
+1. **Checklist (`update_steps`)**: For multi-phase or multi-worker tasks, maintain `update_steps` (*Explore → Dispatch → Review & Verify → Merge & Cleanup*) in parallel with tool calls so the CLI shows live progress at zero extra turn cost.
+2. **Sleep on `waitCommand`**: Immediately invoke `run_command` with the `waitCommand` returned by `pi_dispatch` / `pi_send` / `pi_respond` (`WaitMsBeforeAsync: 500`) and a descriptive `toolSummary` (e.g., `Wait for Pi Worker: <name>`). Then print a concise 1–3 line dispatch summary (`taskId` / `name`, `tier` + resolved model/thinking, and `branch` if `worktree: true`) and **end your turn** (call no more tools) for a native reactive **Wakeup**.
+3. **Never busy-poll `pi_status`**: Use `pi_status` only on demand. List queries (`pi_status({ cwd })`) return compact summaries by default (pass `verbose: true` or `taskId` for full `recentTools` and `lastAssistantText`); `wait.mjs` streams single-line progress to stderr and compact JSON to stdout (`--verbose` for raw snapshots).
 
-## Parallel Worktree Isolation
+## Parallel Worktree Isolation, Dialogs & Steering
 
-- When dispatching multiple concurrent coding **Delegation Tasks** against the same repository, set `worktree: true` on `pi_dispatch` so each **Pi Worker** gets an isolated git **Worktree** and branch (`agy-orchestrates-pi/<taskId>`).
-- Review each **Worktree** branch (`pi_status` diff summary and `git diff`) and verify tests before merging into the target branch in `agy`.
-- Clean up finished workers (and optionally remove worktrees/branches) using `pi_cleanup`.
-
-## Interactive Dialogs and Steering
-
-- If a **Wakeup** reports `needs_input`, inspect `pendingUiRequest` and answer or cancel it with `pi_respond`, then sleep on the returned `waitCommand`.
-- Use `pi_send` to deliver follow-up instructions in the same Pi session or steer an active run (`mode: "steer"`).
-- Consult the `pi-orchestrator` skill for detailed brief templates, steering, dialog handling, and **Worktree** merge workflows.
+- **Parallel work (`worktree: true`)**: Isolates each **Pi Worker** on branch `agy-orchestrates-pi/<taskId>`. On **Wakeup**, summarize results in a compact Markdown table (`Task` | `Status` | `Branch` | `Ahead` | `Diff` | `Verification`), inspect `git diff`, verify tests, merge intentionally in `agy`, and clean up with `pi_cleanup`.
+- **`needs_input` dialogs**: Inspect `pendingUiRequest` and answer or cancel via `pi_respond` (using `ask_question` in CLI when user judgment is needed for `select`/`confirm`), then sleep on the returned `waitCommand`.
+- **Follow-ups & steering**: Use `pi_send` for post-review follow-ups or mid-run steering (`mode: "steer"`). Consult the `pi-orchestrator` skill for brief templates and merge/cleanup details.

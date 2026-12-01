@@ -254,6 +254,162 @@ describe("MCP pi_dispatch and pi_status", () => {
     assert.ok(statusData.seq >= 2);
   });
 
+  it("returns compact pi_status listings by default and full snapshots with verbose, including durationMs", async () => {
+    const ctx = await startMcpHarness(`
+      let buf = "";
+      process.stdin.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        const lines = buf.split("\\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const cmd = JSON.parse(line);
+          if (cmd.type === "prompt") {
+            process.stdout.write(JSON.stringify({
+              id: cmd.id,
+              type: "response",
+              command: "prompt",
+              success: true,
+              data: { disposition: "started" }
+            }) + "\\n");
+            if (cmd.message === "stay-running") continue;
+            setTimeout(() => {
+              const events = [
+                {
+                  type: "tool_execution_start",
+                  toolCallId: "tc-status-1",
+                  toolName: "edit",
+                  args: { path: "src/app.ts" }
+                },
+                {
+                  type: "tool_execution_end",
+                  toolCallId: "tc-status-1",
+                  toolName: "edit",
+                  result: { content: [{ type: "text", text: "ok" }] },
+                  isError: false,
+                  durationMs: 9
+                },
+                {
+                  type: "message_end",
+                  message: {
+                    role: "assistant",
+                    stopReason: "stop",
+                    content: [{ type: "text", text: "Compact status complete." }]
+                  }
+                },
+                { type: "agent_settled", aborted: false }
+              ];
+              for (const ev of events) process.stdout.write(JSON.stringify(ev) + "\\n");
+            }, 30);
+          }
+        }
+      });
+    `);
+
+    const completedRes = await ctx.client.callTool({
+      name: "pi_dispatch",
+      arguments: { prompt: "finish", cwd: ctx.tempDir, name: "status-complete" },
+    });
+    const completed = parseToolJson<{ taskId: string }>(completedRes);
+    const runningRes = await ctx.client.callTool({
+      name: "pi_dispatch",
+      arguments: { prompt: "stay-running", cwd: ctx.tempDir },
+    });
+    const running = parseToolJson<{ taskId: string }>(runningRes);
+
+    await waitForStatus<{ status: string }>(
+      ctx.client,
+      completed.taskId,
+      (snapshot) => snapshot.status === "completed",
+    );
+
+    type CompactStatus = {
+      taskId: string;
+      name?: string;
+      status: string;
+      cwd: string;
+      durationMs: number;
+      toolCount: number;
+      lastTool?: string;
+      error: string | null;
+      recentTools?: unknown;
+      lastAssistantText?: unknown;
+    };
+    type StatusList = { summary: string; tasks: CompactStatus[] };
+
+    const compactList = parseToolJson<StatusList>(
+      await ctx.client.callTool({
+        name: "pi_status",
+        arguments: { cwd: ctx.tempDir },
+      }),
+    );
+    assert.match(compactList.summary, /2 tasks:/);
+    assert.match(compactList.summary, /1 running/);
+    assert.match(compactList.summary, /1 completed/);
+    assert.equal(compactList.tasks.length, 2);
+
+    const compactCompleted = compactList.tasks.find((task) => task.taskId === completed.taskId);
+    assert.ok(compactCompleted);
+    assert.equal(compactCompleted.status, "completed");
+    assert.equal(compactCompleted.name, "status-complete");
+    assert.equal(compactCompleted.cwd, ctx.tempDir);
+    assert.equal(compactCompleted.toolCount, 1);
+    assert.equal(compactCompleted.lastTool, "edit");
+    assert.equal(typeof compactCompleted.durationMs, "number");
+    assert.ok(compactCompleted.durationMs >= 0);
+    assert.equal("recentTools" in compactCompleted, false);
+    assert.equal("lastAssistantText" in compactCompleted, false);
+
+    const compactRunning = compactList.tasks.find((task) => task.taskId === running.taskId);
+    assert.ok(compactRunning);
+    assert.equal(compactRunning.status, "running");
+    assert.equal(compactRunning.toolCount, 0);
+    assert.equal(typeof compactRunning.durationMs, "number");
+    assert.equal("recentTools" in compactRunning, false);
+    assert.equal("lastAssistantText" in compactRunning, false);
+
+    const single = parseToolJson<{
+      status: string;
+      durationMs: number;
+      recentTools: unknown[];
+      lastAssistantText: string | null;
+    }>(
+      await ctx.client.callTool({
+        name: "pi_status",
+        arguments: { taskId: completed.taskId },
+      }),
+    );
+    assert.equal(single.status, "completed");
+    assert.equal(typeof single.durationMs, "number");
+    assert.ok(single.durationMs >= 0);
+    assert.equal(single.lastAssistantText, "Compact status complete.");
+
+    const verboseList = parseToolJson<{
+      summary: string;
+      tasks: Array<{
+        taskId: string;
+        status: string;
+        durationMs: number;
+        recentTools: Array<{ toolName: string }>;
+        lastAssistantText: string | null;
+      }>;
+    }>(
+      await ctx.client.callTool({
+        name: "pi_status",
+        arguments: { cwd: ctx.tempDir, verbose: true },
+      }),
+    );
+    assert.match(verboseList.summary, /2 tasks:/);
+    const verboseCompleted = verboseList.tasks.find(
+      (task) => task.taskId === completed.taskId,
+    );
+    assert.ok(verboseCompleted);
+    assert.equal(verboseCompleted.recentTools.length, 1);
+    assert.equal(verboseCompleted.recentTools[0]?.toolName, "edit");
+    assert.equal(verboseCompleted.lastAssistantText, "Compact status complete.");
+    assert.equal(typeof verboseCompleted.durationMs, "number");
+  });
+
   it("settles immediately to completed when prompt disposition is handled", async () => {
     const ctx = await startMcpHarness(`
       let buf = "";

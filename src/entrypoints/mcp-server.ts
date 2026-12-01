@@ -195,6 +195,12 @@ export function createAgyOrchestratesPiServer(manager: WorkerManager = new Worke
           .min(1)
           .optional()
           .describe("Workspace directory filter when listing tasks."),
+        verbose: z
+          .boolean()
+          .optional()
+          .describe(
+            "When true, list tasks include full snapshots (recentTools, lastAssistantText); by default listings are compact summaries.",
+          ),
       },
     },
     async (args) => {

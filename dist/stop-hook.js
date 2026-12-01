@@ -91,6 +91,9 @@ function collectWorkspaceRoots(input) {
 function formatTaskList(tasks) {
   return tasks.map((t) => t.name ? `${t.taskId} (${t.name})` : t.taskId).join(", ");
 }
+function taskWatchSignature(tasks) {
+  return tasks.map((task) => `${task.taskId}\0${task.status}\0${task.seq}`).sort().join("");
+}
 function createObserverForDir(stateDir) {
   const tasksDir = path2.join(stateDir, "tasks");
   const logsDir = path2.join(stateDir, "logs");
@@ -180,6 +183,16 @@ function createObserverForDir(stateDir) {
       let watcher = null;
       let pollTimer = null;
       let timeoutTimer = null;
+      let lastProgressSignature = null;
+      const emitProgress = () => {
+        const onProgress = options?.onProgress;
+        if (!onProgress || finished) return;
+        const tasks = loadMatchingTasks(spec);
+        const signature = taskWatchSignature(tasks);
+        if (signature === lastProgressSignature) return;
+        lastProgressSignature = signature;
+        onProgress(tasks);
+      };
       const onAbort = () => {
         if (finished) return;
         finished = true;
@@ -215,7 +228,9 @@ function createObserverForDir(stateDir) {
         const outcome = evaluateWait(spec);
         if (outcome) {
           finish(outcome);
+          return;
         }
+        emitProgress();
       };
       options?.signal?.addEventListener("abort", onAbort, { once: true });
       try {
@@ -260,6 +275,21 @@ function createObserverForDir(stateDir) {
     const primaryCwd = workspaceRoots[0] ?? activeTasks[0].cwd;
     const needsInput = activeTasks.filter((t) => t.status === "needs_input");
     const running = activeTasks.filter((t) => t.status === "running");
+    if (needsInput.length > 0 && running.length > 0 || activeTasks.length > 1) {
+      const bullets = activeTasks.map((task) => {
+        const label = formatTaskList([task]);
+        if (task.status === "needs_input") {
+          return `\u2022 ${label} needs_input: inspect with pi_status and respond with pi_respond (or cancel with pi_abort).`;
+        }
+        const waitCmd = buildWaitCommand(primaryCwd, [task.taskId]);
+        return `\u2022 ${label} running: run \`${waitCmd}\` via run_command (WaitMsBeforeAsync: 500) to sleep until reactive Wakeup, or inspect with pi_status.`;
+      });
+      return {
+        decision: "continue",
+        reason: `Active Pi Worker(s):
+${bullets.join("\n")}`
+      };
+    }
     const parts = [];
     if (needsInput.length > 0) {
       parts.push(

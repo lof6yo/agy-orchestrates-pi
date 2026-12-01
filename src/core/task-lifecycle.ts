@@ -138,6 +138,23 @@ export function isSettledTaskStatus(status: TaskStatus): status is SettledTaskSt
   return !isActiveTaskStatus(status);
 }
 
+/**
+ * Elapsed task duration: `startedAt` to `updatedAt` for settled tasks, or to
+ * `now` (default `Date.now()`) while the task is still active.
+ */
+export function taskDurationMs(
+  snapshot: Pick<TaskSnapshot, "status" | "startedAt" | "updatedAt">,
+  now: number = Date.now(),
+): number {
+  const started = Date.parse(snapshot.startedAt);
+  if (!Number.isFinite(started)) return 0;
+  const settledEnd = Date.parse(snapshot.updatedAt);
+  const ended = isSettledTaskStatus(snapshot.status) && Number.isFinite(settledEnd)
+    ? settledEnd
+    : now;
+  return Math.max(0, Math.round(ended - started));
+}
+
 /** Create the initial `running` Delegation Task state (`epoch: 1`, `seq: 0`). */
 export function initTask(params: InitTaskParams): TaskState {
   const now = params.now ?? new Date().toISOString();

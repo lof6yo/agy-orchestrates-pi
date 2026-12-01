@@ -29,9 +29,15 @@ Manage the **Model Policy** that controls how `pi_dispatch` assigns `provider`, 
 1. **Load the `pi_model_policy` tool schema** (if lazy-loaded): read `<appDataDir>/mcp/agy-orchestrates-pi_agy-orchestrates-pi/pi_model_policy.json`.
 2. **Inspect current state first**:
    Call `pi_model_policy` with `{ action: "get", cwd: "<workspaceCwd>", includeAvailableModels: true }`.
-3. **Present current state cleanly**:
-   - Show `effectiveScope` (`project`, `global`, or `default`), `effective` **Model Policy**, `projectKey`, `storagePath`, and both `project` and `global` stored configs.
-   - If `availableModels.available` is `true`, summarize available `provider` / `model` choices from `availableModels.models` as quick options; if `false`, note that local `pi --list-models` discovery was unavailable and accept any manual `provider` or `model` pattern string.
+3. **Present current state cleanly** (optimized for `agy` CLI):
+   - Render a compact Markdown table for the effective **Model Policy**:
+
+     | Slot / Mode | Provider | Model | Thinking | Effective Source |
+     | :--- | :--- | :--- | :--- | :--- |
+     | `light` (or `fixed` / `pi-default`) | `...` | `...` | `...` | `project` / `global` / `default` |
+
+   - Follow with a concise footer line showing `projectKey`, `storagePath`, and whether a `global` fallback or `project` override is also stored.
+   - If `availableModels.available` is `true`, list a brief grouped summary of available `provider` / `model` choices from `availableModels.models` as quick options; if `false`, note that local `pi --list-models` discovery was unavailable and accept any manual `provider` or `model` pattern string.
 4. **Handle inline arguments or interactive updates**:
    - If the user passed `status` (e.g., `/pi-models status`), stop after displaying step 3.
    - If the user passed complete inline instructions (e.g., `/pi-models project pi-default`, `/pi-models project clear`, `/pi-models global fixed ...`, `/pi-models tiered ...`), apply them directly via `pi_model_policy`.

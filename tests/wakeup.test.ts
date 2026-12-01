@@ -4,7 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { initTask, stepTask } from "../src/core/task-lifecycle.ts";
+import { initTask, stepTask, type TaskSnapshot } from "../src/core/task-lifecycle.ts";
+import {
+  formatWaiterCliResult,
+  type WaiterCliResult,
+} from "../src/entrypoints/waiter.ts";
 import {
   WakeupAbortError,
   formatWaitCommand,
@@ -148,11 +152,12 @@ describe("Wakeup module (local-substitutable)", () => {
     );
 
     const matches = Array.from(cmd.matchAll(/"([^"]*)"/g)).map((m) => m[1] ?? "");
-    const parsed = parseWaitArgs(["--cwd", matches[1]!, "--task", matches[2]!, "--timeout", "12", "--all"]);
+    const parsed = parseWaitArgs(["--cwd", matches[1]!, "--task", matches[2]!, "--timeout", "12", "--all", "--verbose"]);
     assert.equal(parsed.cwd, workspace);
     assert.deepEqual(parsed.taskIds, ["task-a", "task-b"]);
     assert.equal(parsed.timeoutSec, 12);
     assert.equal(parsed.all, true);
+    assert.equal(parsed.verbose, true);
 
     const wtTask = initTask({
       taskId: "task-wt",
@@ -270,5 +275,155 @@ describe("Wakeup module (local-substitutable)", () => {
     assert.equal(woken.status, "settled");
     assert.equal(woken.triggered[0]?.taskId, "task-run");
     assert.equal(woken.triggered[0]?.status, "completed");
+  });
+
+  it("fires onProgress on the initial check and on task changes without duplicates", async () => {
+    const root = makeTempDir();
+    const ws = path.join(root, "ws");
+    fs.mkdirSync(ws);
+
+    const writer = openWakeupWriter({ stateDir: path.join(root, "state") });
+    let state = initTask({
+      taskId: "task-progress",
+      name: "progress-worker",
+      cwd: ws,
+      pid: 900,
+    });
+    state = stepTask(state, {
+      kind: "rpc_event",
+      event: {
+        type: "tool_execution_start",
+        toolCallId: "tc-progress",
+        toolName: "edit",
+      },
+    }).state;
+    writer.writeTask(state.snapshot);
+
+    const observer = observeWakeup({ stateDir: writer.stateDir });
+    const progress: TaskSnapshot[][] = [];
+    const waiting = observer.wait(
+      { cwd: ws, taskIds: [state.snapshot.taskId], all: false, timeoutSec: 3 },
+      { scanIntervalMs: 15, onProgress: (tasks) => progress.push(tasks) },
+    );
+
+    // The initial check reports the still-running task before any transition.
+    assert.equal(progress.length, 1);
+    assert.equal(progress[0]?.[0]?.taskId, "task-progress");
+    assert.equal(progress[0]?.[0]?.status, "running");
+    assert.equal(progress[0]?.[0]?.recentTools[0]?.toolName, "edit");
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    state = stepTask(state, {
+      kind: "rpc_event",
+      event: {
+        type: "tool_execution_end",
+        toolCallId: "tc-progress",
+        toolName: "edit",
+        isError: false,
+        durationMs: 5,
+      },
+    }).state;
+    writer.writeTask(state.snapshot);
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    writer.writeTask(
+      stepTask(state, {
+        kind: "rpc_event",
+        event: { type: "agent_settled", aborted: false },
+      }).state.snapshot,
+    );
+
+    const result = await waiting;
+    assert.equal(result.status, "settled");
+    assert.equal(result.triggered[0]?.status, "completed");
+    assert.ok(progress.length >= 2, "a task transition must emit another progress snapshot");
+    const signatures = progress.map((tasks) =>
+      tasks.map((task) => `${task.taskId}:${task.status}:${task.seq}`).join("|"),
+    );
+    assert.equal(new Set(signatures).size, signatures.length, "progress must be deduped");
+
+    // Already-settled waits resolve immediately and never invoke onProgress.
+    const settledProgress: TaskSnapshot[][] = [];
+    const settled = await observer.wait(
+      { cwd: ws, taskIds: [state.snapshot.taskId], all: false },
+      { onProgress: (tasks) => settledProgress.push(tasks) },
+    );
+    assert.equal(settled.status, "settled");
+    assert.equal(settledProgress.length, 0);
+  });
+
+  it("formats compact waiter CLI results while honoring verbose", () => {
+    const root = makeTempDir();
+    const startedAt = "2026-01-01T00:00:00.000Z";
+    const updatedAt = "2026-01-01T00:01:05.000Z";
+    const base = initTask({
+      taskId: "task-done",
+      name: "done-worker",
+      cwd: root,
+      pid: 1,
+      now: startedAt,
+    }).snapshot;
+    const recentTools = Array.from({ length: 8 }, (_, i) => ({
+      toolCallId: `tc-${i}`,
+      toolName: `tool-${i}`,
+      status: "completed" as const,
+      durationMs: i,
+    }));
+    const triggered: TaskSnapshot = {
+      ...base,
+      status: "completed",
+      seq: 4,
+      updatedAt,
+      recentTools,
+      lastAssistantText: "All done.",
+    };
+    const remaining: TaskSnapshot = {
+      ...initTask({
+        taskId: "task-other",
+        cwd: root,
+        pid: 2,
+        now: startedAt,
+      }).snapshot,
+      seq: 1,
+      updatedAt,
+      recentTools: [
+        { toolCallId: "tc-x", toolName: "bash", status: "running" as const },
+      ],
+    };
+    const result = {
+      status: "settled" as const,
+      triggered: [triggered],
+      tasks: [triggered, remaining],
+    };
+
+    const compact = formatWaiterCliResult(result, {
+      now: Date.parse(updatedAt),
+    }) as WaiterCliResult;
+
+    assert.equal(compact.summary, "task-done (done-worker) completed after 1m05s.");
+    assert.equal(compact.triggered[0]?.durationMs, 65_000);
+    assert.deepEqual(
+      compact.triggered[0]?.recentTools.map((tool) => tool.toolName),
+      ["tool-3", "tool-4", "tool-5", "tool-6", "tool-7"],
+    );
+    assert.equal(compact.tasks.length, 1, "triggered tasks must not be duplicated in tasks");
+    assert.deepEqual(compact.tasks[0], {
+      taskId: "task-other",
+      status: "running",
+      durationMs: 65_000,
+      lastTool: "bash",
+      error: null,
+    });
+
+    assert.equal(formatWaiterCliResult(result, { verbose: true }), result);
+
+    const empty = formatWaiterCliResult({ status: "empty", triggered: [], tasks: [] });
+    assert.equal((empty as WaiterCliResult).summary, "No matching Delegation Tasks found.");
+    const timeout = formatWaiterCliResult({
+      status: "timeout",
+      triggered: [],
+      tasks: [remaining],
+    });
+    assert.match((timeout as WaiterCliResult).summary, /still active: task-other/);
   });
 });

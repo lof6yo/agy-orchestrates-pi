@@ -17,6 +17,7 @@ export interface WaitSpec {
   all: boolean;
   timeoutSec?: number;
   stateDir?: string;
+  verbose?: boolean;
 }
 
 export interface WaiterResult {
@@ -28,6 +29,8 @@ export interface WaiterResult {
 export interface WaitOptions {
   signal?: AbortSignal;
   scanIntervalMs?: number;
+  /** Called with the watched task snapshots on the initial check and on changes. */
+  onProgress?: (tasks: TaskSnapshot[]) => void;
 }
 
 export class WakeupAbortError extends Error {
@@ -192,6 +195,8 @@ export function parseWaitArgs(argv: readonly string[]): WaitSpec {
       }
     } else if (arg === "--state-dir" && i + 1 < argv.length) {
       spec.stateDir = argv[++i];
+    } else if (arg === "--verbose") {
+      spec.verbose = true;
     }
   }
 
@@ -271,6 +276,14 @@ function collectWorkspaceRoots(input: StopHookInput): string[] {
 
 function formatTaskList(tasks: readonly TaskSnapshot[]): string {
   return tasks.map((t) => (t.name ? `${t.taskId} (${t.name})` : t.taskId)).join(", ");
+}
+
+/** Stable identity of the watched task state used to suppress duplicate progress. */
+function taskWatchSignature(tasks: readonly TaskSnapshot[]): string {
+  return tasks
+    .map((task) => `${task.taskId}\u0000${task.status}\u0000${task.seq}`)
+    .sort()
+    .join("\u0001");
 }
 
 function createObserverForDir(stateDir: string): WakeupObserver {
@@ -376,6 +389,17 @@ function createObserverForDir(stateDir: string): WakeupObserver {
       let watcher: fs.FSWatcher | null = null;
       let pollTimer: NodeJS.Timeout | null = null;
       let timeoutTimer: NodeJS.Timeout | null = null;
+      let lastProgressSignature: string | null = null;
+
+      const emitProgress = () => {
+        const onProgress = options?.onProgress;
+        if (!onProgress || finished) return;
+        const tasks = loadMatchingTasks(spec);
+        const signature = taskWatchSignature(tasks);
+        if (signature === lastProgressSignature) return;
+        lastProgressSignature = signature;
+        onProgress(tasks);
+      };
 
       const onAbort = () => {
         if (finished) return;
@@ -416,7 +440,9 @@ function createObserverForDir(stateDir: string): WakeupObserver {
         const outcome = evaluateWait(spec);
         if (outcome) {
           finish(outcome);
+          return;
         }
+        emitProgress();
       };
 
       options?.signal?.addEventListener("abort", onAbort, { once: true });
@@ -474,6 +500,24 @@ function createObserverForDir(stateDir: string): WakeupObserver {
     const primaryCwd = workspaceRoots[0] ?? activeTasks[0]!.cwd;
     const needsInput = activeTasks.filter((t) => t.status === "needs_input");
     const running = activeTasks.filter((t) => t.status === "running");
+
+    // Multiple/mixed active tasks read best as one bullet per task, with each
+    // running task carrying its own targeted waiter command.
+    if ((needsInput.length > 0 && running.length > 0) || activeTasks.length > 1) {
+      const bullets = activeTasks.map((task) => {
+        const label = formatTaskList([task]);
+        if (task.status === "needs_input") {
+          return `• ${label} needs_input: inspect with pi_status and respond with pi_respond (or cancel with pi_abort).`;
+        }
+        const waitCmd = buildWaitCommand(primaryCwd, [task.taskId]);
+        return `• ${label} running: run \`${waitCmd}\` via run_command (WaitMsBeforeAsync: 500) to sleep until reactive Wakeup, or inspect with pi_status.`;
+      });
+      return {
+        decision: "continue",
+        reason: `Active Pi Worker(s):\n${bullets.join("\n")}`,
+      };
+    }
+
     const parts: string[] = [];
 
     if (needsInput.length > 0) {

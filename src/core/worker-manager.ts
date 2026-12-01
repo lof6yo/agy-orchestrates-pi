@@ -24,9 +24,11 @@ import {
   initTask,
   isActiveTaskStatus,
   stepTask,
+  taskDurationMs,
   type SendMode,
   type TaskSnapshot,
   type TaskState,
+  type TaskStatus,
   type TaskStepResult,
 } from "./task-lifecycle.ts";
 import {
@@ -73,7 +75,79 @@ export interface DispatchResult {
   modelPolicy: ResolvedModelPolicy;
 }
 
-export type TaskStatusResult = TaskSnapshot & Partial<WorktreeSummary>;
+export type TaskStatusResult = TaskSnapshot & Partial<WorktreeSummary> & { durationMs: number };
+
+export interface CompactTaskStatus {
+  taskId: string;
+  name?: string;
+  status: TaskStatus;
+  cwd: string;
+  workspaceCwd?: string;
+  repoRoot?: string;
+  worktreePath?: string;
+  branch?: string;
+  gitStatus: string | null;
+  commitsAhead: number | null;
+  diffStat: string | null;
+  durationMs: number;
+  toolCount: number;
+  lastTool?: string;
+  error: string | null;
+  modelPolicy?: ResolvedModelPolicy;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface TaskStatusListResult {
+  tasks: TaskStatusResult[] | CompactTaskStatus[];
+  summary: string;
+}
+
+const STATUS_ORDER: TaskStatus[] = [
+  "running",
+  "needs_input",
+  "completed",
+  "failed",
+  "aborted",
+];
+
+function summarizeTaskStatuses(tasks: readonly TaskSnapshot[]): string {
+  if (tasks.length === 0) {
+    return "No tasks found.";
+  }
+  const counts = new Map<TaskStatus, number>();
+  for (const task of tasks) {
+    counts.set(task.status, (counts.get(task.status) ?? 0) + 1);
+  }
+  const details = STATUS_ORDER.filter((status) => counts.has(status)).map(
+    (status) => `${counts.get(status)} ${status}`,
+  );
+  return `${tasks.length} task${tasks.length === 1 ? "" : "s"}: ${details.join(", ")}`;
+}
+
+function compactTaskStatus(task: TaskStatusResult): CompactTaskStatus {
+  const lastTool = task.recentTools.at(-1)?.toolName;
+  return {
+    taskId: task.taskId,
+    ...(task.name !== undefined ? { name: task.name } : {}),
+    status: task.status,
+    cwd: task.cwd,
+    ...(task.workspaceCwd !== undefined ? { workspaceCwd: task.workspaceCwd } : {}),
+    ...(task.repoRoot !== undefined ? { repoRoot: task.repoRoot } : {}),
+    ...(task.worktreePath !== undefined ? { worktreePath: task.worktreePath } : {}),
+    ...(task.branch !== undefined ? { branch: task.branch } : {}),
+    gitStatus: task.gitStatus ?? null,
+    commitsAhead: task.commitsAhead ?? null,
+    diffStat: task.diffStat ?? null,
+    durationMs: task.durationMs,
+    toolCount: task.stats?.toolCalls ?? task.recentTools.length,
+    ...(lastTool !== undefined ? { lastTool } : {}),
+    error: task.error,
+    ...(task.modelPolicy !== undefined ? { modelPolicy: task.modelPolicy } : {}),
+    startedAt: task.startedAt,
+    updatedAt: task.updatedAt,
+  };
+}
 
 export interface RespondParams {
   taskId: string;
@@ -348,7 +422,8 @@ export class WorkerManager {
   async status(params: {
     taskId?: string;
     cwd?: string;
-  }): Promise<TaskStatusResult | { tasks: TaskStatusResult[] }> {
+    verbose?: boolean;
+  }): Promise<TaskStatusResult | TaskStatusListResult> {
     const ownedTaskIds = new Set(this.workers.keys());
     if (params.taskId) {
       const task = this.store.reconcileUnownedTask(params.taskId, ownedTaskIds);
@@ -358,8 +433,10 @@ export class WorkerManager {
       return this.enrichTaskStatus(task);
     }
     const tasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
+    const enriched = await Promise.all(tasks.map((task) => this.enrichTaskStatus(task)));
     return {
-      tasks: await Promise.all(tasks.map((task) => this.enrichTaskStatus(task))),
+      tasks: params.verbose ? enriched : enriched.map(compactTaskStatus),
+      summary: summarizeTaskStatuses(tasks),
     };
   }
 
@@ -594,13 +671,14 @@ export class WorkerManager {
   private async enrichTaskStatus(task: TaskSnapshot): Promise<TaskStatusResult> {
     const ref = extractWorktreeRef(task);
     if (!ref) {
-      return task;
+      return { ...task, durationMs: taskDurationMs(task) };
     }
     const summary = await this.worktrees.summarizeWorktree(ref);
-    return {
+    const enriched = {
       ...task,
       ...summary,
     };
+    return { ...enriched, durationMs: taskDurationMs(enriched) };
   }
 
   private async stopWorkerForCleanup(

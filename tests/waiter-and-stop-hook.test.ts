@@ -7,7 +7,8 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { initTask, stepTask } from "../src/core/task-lifecycle.ts";
-import { openWakeupWriter } from "../src/core/wakeup.ts";
+import { observeWakeup, openWakeupWriter } from "../src/core/wakeup.ts";
+import { evaluatePreToolGuardrail } from "../src/entrypoints/pre-tool-guardrail.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
 
@@ -184,5 +185,183 @@ process.stdin.on("data", (chunk) => {
         terminate: true,
       }).state.snapshot,
     );
+  });
+
+  it("streams stderr progress and compact stdout JSON, with --verbose preserving full snapshots", async () => {
+    const tempDir = makeTempDir();
+    const stateDir = path.join(tempDir, "state");
+    const wsDir = path.join(tempDir, "ws");
+    fs.mkdirSync(wsDir);
+
+    const writer = openWakeupWriter({ stateDir });
+    let state = initTask({
+      taskId: "task-progress-cli",
+      name: "progress-cli",
+      cwd: wsDir,
+      pid: 4242,
+    });
+    for (let i = 0; i < 8; i++) {
+      state = stepTask(state, {
+        kind: "rpc_event",
+        event: {
+          type: "tool_execution_start",
+          toolCallId: `tc-cli-${i}`,
+          toolName: `tool-${i}`,
+        },
+      }).state;
+    }
+    writer.writeTask(state.snapshot);
+
+    const waiterScript = path.resolve("src/entrypoints/waiter.ts");
+    const runWaiter = (
+      extraArgs: string[] = [],
+    ): Promise<{ code: number | null; stdout: string; stderr: string }> =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            waiterScript,
+            "--state-dir",
+            stateDir,
+            "--cwd",
+            wsDir,
+            "--task",
+            state.snapshot.taskId,
+            "--timeout",
+            "5",
+            ...extraArgs,
+          ],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (data) => (stdout += data.toString("utf8")));
+        child.stderr.on("data", (data) => (stderr += data.toString("utf8")));
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      });
+
+    const pending = runWaiter();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    writer.writeTask(
+      stepTask(state, {
+        kind: "rpc_event",
+        event: { type: "agent_settled", aborted: false },
+      }).state.snapshot,
+    );
+    const settledRun = await pending;
+
+    assert.equal(settledRun.code, 0, settledRun.stderr);
+    assert.match(
+      settledRun.stderr,
+      /\[task-progress-cli · progress-cli\] running — tool-7 \(\d+ tools, \d+(?:ms|s)\)/,
+    );
+    for (const line of settledRun.stderr.trim().split("\n")) {
+      assert.equal(line.includes("{"), false, "stderr progress must not leak JSON");
+    }
+
+    type CompactWaiterResult = {
+      status: string;
+      summary?: string;
+      triggered: Array<{
+        taskId: string;
+        status: string;
+        durationMs: number;
+        lastAssistantText: string | null;
+        recentTools: Array<{ toolName: string }>;
+      }>;
+      tasks: Array<{ taskId: string }>;
+    };
+    const compact = JSON.parse(settledRun.stdout) as CompactWaiterResult;
+    assert.equal(compact.status, "settled");
+    assert.match(compact.summary ?? "", /task-progress-cli \(progress-cli\) completed after/);
+    assert.equal(compact.triggered[0]?.taskId, "task-progress-cli");
+    assert.equal(compact.triggered[0]?.status, "completed");
+    assert.equal(typeof compact.triggered[0]?.durationMs, "number");
+    assert.deepEqual(
+      compact.triggered[0]?.recentTools.map((tool) => tool.toolName),
+      ["tool-3", "tool-4", "tool-5", "tool-6", "tool-7"],
+    );
+    assert.deepEqual(compact.tasks, [], "triggered tasks must not be repeated in tasks");
+
+    const verboseRun = await runWaiter(["--verbose"]);
+    assert.equal(verboseRun.code, 0, verboseRun.stderr);
+    const verbose = JSON.parse(verboseRun.stdout) as CompactWaiterResult & {
+      triggered: Array<{ recentTools: Array<{ toolName: string }> }>;
+    };
+    assert.equal("summary" in verbose, false, "--verbose must emit the raw WaiterResult");
+    assert.equal(verbose.triggered[0]?.recentTools.length, 8);
+  });
+
+  it("uses bullet notices for multiple Stop hook tasks and a concise guardrail ask prompt", async () => {
+    const tempDir = makeTempDir();
+    const wsDir = path.join(tempDir, "ws");
+    fs.mkdirSync(wsDir);
+
+    const writer = openWakeupWriter({ stateDir: path.join(tempDir, "state") });
+    writer.writeTask(
+      initTask({ taskId: "task-run-a", name: "alpha", cwd: wsDir, pid: 1 }).snapshot,
+    );
+    writer.writeTask(
+      initTask({ taskId: "task-run-b", name: "beta", cwd: wsDir, pid: 2 }).snapshot,
+    );
+    writer.writeTask(
+      stepTask(initTask({ taskId: "task-ui", name: "gamma", cwd: wsDir, pid: 3 }), {
+        kind: "ui_request",
+        request: {
+          type: "extension_ui_request",
+          id: "ui-ask-1",
+          method: "confirm",
+          title: "Proceed?",
+        },
+      }).state.snapshot,
+    );
+
+    const observer = observeWakeup({ stateDir: writer.stateDir });
+    const stop = observer.evaluateStopHook({
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: true,
+      cwd: wsDir,
+    });
+    assert.equal("decision" in stop ? stop.decision : undefined, "continue");
+    const reason = "reason" in stop ? stop.reason : "";
+    assert.match(reason, /\n• /);
+    for (const token of [
+      "task-run-a",
+      "alpha",
+      "task-run-b",
+      "beta",
+      "task-ui",
+      "gamma",
+      "pi_respond",
+      "WaitMsBeforeAsync: 500",
+    ]) {
+      assert.ok(reason.includes(token), `Stop hook reason should include ${token}`);
+    }
+    assert.equal(
+      reason.split("\n").filter((line) => line.startsWith("• ")).length,
+      3,
+      "each active task should get its own bullet",
+    );
+
+    const targetPath = path.join(tempDir, "src", "app.ts");
+    const payload = {
+      toolCall: { id: "toolu_ask", name: "edit_file", args: { Path: targetPath } },
+      cwd: tempDir,
+    };
+    const ask = evaluatePreToolGuardrail(payload, { env: {} });
+    assert.equal(ask.decision, "ask");
+    assert.equal(
+      ask.reason,
+      `Delegate edit_file on "${targetPath}" to a Pi Worker via pi_dispatch, or allow this surgical edit?\n(Config: AGY_ORCHESTRATES_PI_GUARDRAIL or $PLUGIN_DATA/guardrail.json)`,
+    );
+
+    const deny = evaluatePreToolGuardrail(payload, {
+      env: { AGY_ORCHESTRATES_PI_GUARDRAIL: "deny" },
+    });
+    assert.equal(deny.decision, "deny");
+    for (const token of ["pi_dispatch", "AGY_ORCHESTRATES_PI_GUARDRAIL", "guardrail.json"]) {
+      assert.ok(deny.reason?.includes(token), `deny reason should include ${token}`);
+    }
   });
 });

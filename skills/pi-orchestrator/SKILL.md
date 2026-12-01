@@ -37,13 +37,16 @@ Example `pi_dispatch` call:
 }
 ```
 
-## 2. Reactive Wakeup Pattern
+## 2. Reactive Wakeup & `agy` CLI Presentation
 
-1. `pi_dispatch` returns `{ taskId, status, disposition, waitCommand, ... }`.
+1. `pi_dispatch` returns `{ taskId, status, disposition, waitCommand, modelPolicy, ... }`.
    - If `disposition === "handled"`, the command settled immediately and no wait is required.
-2. Otherwise, launch the returned `waitCommand` via `run_command` with `WaitMsBeforeAsync: 500`, then **call no more tools** so the **Orchestrator** sleeps until the waiter finishes and triggers a reactive **Wakeup**.
-3. If multiple **Delegation Tasks** were fanned out concurrently, pass comma-separated IDs to the waiter (`--task id1,id2`) or `--cwd "<workspace>"` to wake as soon as any matching task completes, fails, or enters `needs_input`.
-4. Never loop on `pi_status` to check progress.
+2. Otherwise, launch the returned `waitCommand` via `run_command` with `WaitMsBeforeAsync: 500` and a clear `toolSummary` (e.g., `"Wait for Pi Worker: implement-auth-middleware"` or `"Wait for 2 Pi Workers"`).
+3. If multiple **Delegation Tasks** were fanned out concurrently, pass comma-separated IDs to the waiter (`--task id1,id2`) or `--cwd "<workspace>"` to wake as soon as any matching task settles or enters `needs_input`.
+4. Before ending your turn to sleep, print a concise 1–3 line dispatch note (`taskId` / `name`, resolved `tier` + `model`/`thinking`, and `branch` if `worktree: true`), and keep `update_steps` updated for multi-phase tasks.
+5. Never loop on `pi_status` to check progress:
+   - `wait.mjs` streams single-line progress updates to stderr while sleeping and emits compact JSON on stdout by default (`--verbose` for full snapshots).
+   - `pi_status({ cwd })` returns compact summaries (`durationMs`, `toolCount`, `lastTool`, worktree stats) by default; pass `taskId` or `verbose: true` when you need full `recentTools` and `lastAssistantText`.
 
 ## 3. Stateful Follow-Ups and Mid-Run Steering (`pi_send`)
 
@@ -58,11 +61,12 @@ By default (`ephemeral` omitted or `false`), **Pi Workers** remain alive across 
 When a Pi extension emits a blocking dialog (`select`, `confirm`, `input`, or `editor`), the **Delegation Task** transitions to `needs_input` and triggers **Wakeup**:
 
 1. Read `pendingUiRequest` from the waiter JSON output or `pi_status({ taskId })`.
-2. Call `pi_respond`:
+2. In `agy` CLI, if the user needs to choose (`select` / `confirm`), ask via `ask_question` rather than referring to desktop UI panels; for `input` / `editor`, ask concisely in plain text if user input is needed.
+3. Call `pi_respond`:
    - `select` / `input` / `editor`: pass `{ taskId, requestId, value: "..." }`
    - `confirm`: pass `{ taskId, requestId, confirmed: true | false }`
    - Dismiss/cancel any dialog: pass `{ taskId, requestId, cancelled: true }`
-3. Run the fresh `waitCommand` returned by `pi_respond` with `WaitMsBeforeAsync: 500`.
+4. Run the fresh `waitCommand` returned by `pi_respond` with `WaitMsBeforeAsync: 500`.
 
 Fire-and-forget UI events (`notify`, status, widgets, title, editor text) do not pause execution.
 
@@ -71,10 +75,16 @@ Fire-and-forget UI events (`notify`, status, widgets, title, editor text) do not
 For concurrent coding tasks in the same git repository:
 
 1. Dispatch each task with `worktree: true`. `agy-orchestrates-pi` allocates branch `agy-orchestrates-pi/<taskId>` and an isolated **Worktree** outside the main working tree.
-2. Wait for tasks to settle, then inspect each task via `pi_status({ taskId })` to review `worktreePath`, `branch`, `gitStatus`, `commitsAhead`, and `diffStat`.
-3. Inspect the actual diff (`git -C <repoRoot> diff <base>..<branch>`) and run verification in `agy`.
-4. Merge approved branches intentionally in `agy` (never expect auto-merge).
-5. Clean up workers and worktrees with `pi_cleanup`:
+2. Wait for tasks to settle, then inspect each task via `pi_status({ taskId })` (or `pi_status({ cwd })` for the compact list) to review `worktreePath`, `branch`, `gitStatus`, `commitsAhead`, and `diffStat`.
+3. Present a clean CLI review table before merging:
+
+| Task | Status | Branch | Ahead | Diff Stat | Verification |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `task-a1b2` (`auth`) | `completed` | `agy-orchestrates-pi/task-a1b2` | `2` | `2 files, +84/-12` | `npm test` passed |
+
+4. Inspect the actual diff (`git -C <repoRoot> diff <base>..<branch>`) and run verification in `agy`.
+5. Merge approved branches intentionally in `agy` (never expect auto-merge).
+6. Clean up workers and worktrees with `pi_cleanup`:
    - Safe cleanup: `pi_cleanup({ taskId, removeWorktree: true, deleteBranch: true })`
    - Discard unmerged/dirty changes: add `force: true`.
 

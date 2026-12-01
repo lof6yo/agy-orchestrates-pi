@@ -22415,6 +22415,13 @@ function isActiveTaskStatus(status) {
 function isSettledTaskStatus(status) {
   return !isActiveTaskStatus(status);
 }
+function taskDurationMs(snapshot, now = Date.now()) {
+  const started = Date.parse(snapshot.startedAt);
+  if (!Number.isFinite(started)) return 0;
+  const settledEnd = Date.parse(snapshot.updatedAt);
+  const ended = isSettledTaskStatus(snapshot.status) && Number.isFinite(settledEnd) ? settledEnd : now;
+  return Math.max(0, Math.round(ended - started));
+}
 function initTask(params) {
   const now = params.now ?? (/* @__PURE__ */ new Date()).toISOString();
   return {
@@ -22945,6 +22952,9 @@ function collectWorkspaceRoots(input) {
 function formatTaskList(tasks) {
   return tasks.map((t) => t.name ? `${t.taskId} (${t.name})` : t.taskId).join(", ");
 }
+function taskWatchSignature(tasks) {
+  return tasks.map((task) => `${task.taskId}\0${task.status}\0${task.seq}`).sort().join("");
+}
 function createObserverForDir(stateDir) {
   const tasksDir = path4.join(stateDir, "tasks");
   const logsDir = path4.join(stateDir, "logs");
@@ -23034,6 +23044,16 @@ function createObserverForDir(stateDir) {
       let watcher = null;
       let pollTimer = null;
       let timeoutTimer = null;
+      let lastProgressSignature = null;
+      const emitProgress = () => {
+        const onProgress = options?.onProgress;
+        if (!onProgress || finished) return;
+        const tasks = loadMatchingTasks(spec);
+        const signature = taskWatchSignature(tasks);
+        if (signature === lastProgressSignature) return;
+        lastProgressSignature = signature;
+        onProgress(tasks);
+      };
       const onAbort = () => {
         if (finished) return;
         finished = true;
@@ -23069,7 +23089,9 @@ function createObserverForDir(stateDir) {
         const outcome = evaluateWait(spec);
         if (outcome) {
           finish(outcome);
+          return;
         }
+        emitProgress();
       };
       options?.signal?.addEventListener("abort", onAbort, { once: true });
       try {
@@ -23114,6 +23136,21 @@ function createObserverForDir(stateDir) {
     const primaryCwd = workspaceRoots[0] ?? activeTasks[0].cwd;
     const needsInput = activeTasks.filter((t) => t.status === "needs_input");
     const running = activeTasks.filter((t) => t.status === "running");
+    if (needsInput.length > 0 && running.length > 0 || activeTasks.length > 1) {
+      const bullets = activeTasks.map((task) => {
+        const label = formatTaskList([task]);
+        if (task.status === "needs_input") {
+          return `\u2022 ${label} needs_input: inspect with pi_status and respond with pi_respond (or cancel with pi_abort).`;
+        }
+        const waitCmd = buildWaitCommand(primaryCwd, [task.taskId]);
+        return `\u2022 ${label} running: run \`${waitCmd}\` via run_command (WaitMsBeforeAsync: 500) to sleep until reactive Wakeup, or inspect with pi_status.`;
+      });
+      return {
+        decision: "continue",
+        reason: `Active Pi Worker(s):
+${bullets.join("\n")}`
+      };
+    }
     const parts = [];
     if (needsInput.length > 0) {
       parts.push(
@@ -23378,6 +23415,49 @@ var WorktreeManager = class {
 };
 
 // src/core/worker-manager.ts
+var STATUS_ORDER = [
+  "running",
+  "needs_input",
+  "completed",
+  "failed",
+  "aborted"
+];
+function summarizeTaskStatuses(tasks) {
+  if (tasks.length === 0) {
+    return "No tasks found.";
+  }
+  const counts = /* @__PURE__ */ new Map();
+  for (const task of tasks) {
+    counts.set(task.status, (counts.get(task.status) ?? 0) + 1);
+  }
+  const details = STATUS_ORDER.filter((status) => counts.has(status)).map(
+    (status) => `${counts.get(status)} ${status}`
+  );
+  return `${tasks.length} task${tasks.length === 1 ? "" : "s"}: ${details.join(", ")}`;
+}
+function compactTaskStatus(task) {
+  const lastTool = task.recentTools.at(-1)?.toolName;
+  return {
+    taskId: task.taskId,
+    ...task.name !== void 0 ? { name: task.name } : {},
+    status: task.status,
+    cwd: task.cwd,
+    ...task.workspaceCwd !== void 0 ? { workspaceCwd: task.workspaceCwd } : {},
+    ...task.repoRoot !== void 0 ? { repoRoot: task.repoRoot } : {},
+    ...task.worktreePath !== void 0 ? { worktreePath: task.worktreePath } : {},
+    ...task.branch !== void 0 ? { branch: task.branch } : {},
+    gitStatus: task.gitStatus ?? null,
+    commitsAhead: task.commitsAhead ?? null,
+    diffStat: task.diffStat ?? null,
+    durationMs: task.durationMs,
+    toolCount: task.stats?.toolCalls ?? task.recentTools.length,
+    ...lastTool !== void 0 ? { lastTool } : {},
+    error: task.error,
+    ...task.modelPolicy !== void 0 ? { modelPolicy: task.modelPolicy } : {},
+    startedAt: task.startedAt,
+    updatedAt: task.updatedAt
+  };
+}
 function requireDirectory(cwd) {
   const resolvedCwd = path6.resolve(cwd);
   if (!fs5.existsSync(resolvedCwd) || !fs5.statSync(resolvedCwd).isDirectory()) {
@@ -23534,8 +23614,10 @@ var WorkerManager = class {
       return this.enrichTaskStatus(task);
     }
     const tasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
+    const enriched = await Promise.all(tasks.map((task) => this.enrichTaskStatus(task)));
     return {
-      tasks: await Promise.all(tasks.map((task) => this.enrichTaskStatus(task)))
+      tasks: params.verbose ? enriched : enriched.map(compactTaskStatus),
+      summary: summarizeTaskStatuses(tasks)
     };
   }
   /** Deliver a response to a pending blocking extension UI dialog and resume `running`. */
@@ -23737,13 +23819,14 @@ var WorkerManager = class {
   async enrichTaskStatus(task) {
     const ref = extractWorktreeRef(task);
     if (!ref) {
-      return task;
+      return { ...task, durationMs: taskDurationMs(task) };
     }
     const summary = await this.worktrees.summarizeWorktree(ref);
-    return {
+    const enriched = {
       ...task,
       ...summary
     };
+    return { ...enriched, durationMs: taskDurationMs(enriched) };
   }
   async stopWorkerForCleanup(worker, force) {
     const active = isActiveTaskStatus(worker.task.snapshot.status) && !worker.client.hasExited();
@@ -24034,7 +24117,10 @@ function createAgyOrchestratesPiServer(manager = new WorkerManager()) {
       description: "Inspect a single Delegation Task by taskId or list tasks filtered by workspace cwd.",
       inputSchema: {
         taskId: external_exports.string().min(1).optional().describe("Specific task ID to inspect. Omit to list tasks."),
-        cwd: external_exports.string().min(1).optional().describe("Workspace directory filter when listing tasks.")
+        cwd: external_exports.string().min(1).optional().describe("Workspace directory filter when listing tasks."),
+        verbose: external_exports.boolean().optional().describe(
+          "When true, list tasks include full snapshots (recentTools, lastAssistantText); by default listings are compact summaries."
+        )
       }
     },
     async (args) => {
