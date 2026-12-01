@@ -3258,8 +3258,8 @@ var require_utils = __commonJS({
       }
       return ind;
     }
-    function removeDotSegments(path6) {
-      let input = path6;
+    function removeDotSegments(path7) {
+      let input = path7;
       const output = [];
       let nextSlash = -1;
       let len = 0;
@@ -3333,11 +3333,11 @@ var require_utils = __commonJS({
       }
       return output.join("");
     }
-    function removeDotSegmentsRelative(path6) {
-      if (path6 === "" || path6[0] === "/") {
-        return removeDotSegments(path6);
+    function removeDotSegmentsRelative(path7) {
+      if (path7 === "" || path7[0] === "/") {
+        return removeDotSegments(path7);
       }
-      const segments = path6.split("/");
+      const segments = path7.split("/");
       const last = segments.length - 1;
       const output = [];
       let trailingDirectory = false;
@@ -3700,8 +3700,8 @@ var require_schemes = __commonJS({
       }
       if (wsComponent.resourceName) {
         const queryIndex = wsComponent.resourceName.indexOf("?");
-        const path6 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
-        wsComponent.path = path6 && path6 !== "/" ? path6 : void 0;
+        const path7 = queryIndex === -1 ? wsComponent.resourceName : wsComponent.resourceName.slice(0, queryIndex);
+        wsComponent.path = path7 && path7 !== "/" ? path7 : void 0;
         wsComponent.query = queryIndex === -1 ? void 0 : wsComponent.resourceName.slice(queryIndex + 1);
         wsComponent.resourceName = void 0;
       }
@@ -7238,12 +7238,12 @@ var require_dist = __commonJS({
         throw new Error(`Unknown format "${name}"`);
       return f;
     };
-    function addFormats(ajv, list, fs5, exportName) {
+    function addFormats(ajv, list, fs6, exportName) {
       var _a;
       var _b;
       (_a = (_b = ajv.opts.code).formats) !== null && _a !== void 0 ? _a : _b.formats = (0, codegen_1._)`require("ajv-formats/dist/formats").${exportName}`;
       for (const f of list)
-        ajv.addFormat(f, fs5[f]);
+        ajv.addFormat(f, fs6[f]);
     }
     module.exports = exports = formatsPlugin;
     Object.defineProperty(exports, "__esModule", { value: true });
@@ -7729,8 +7729,8 @@ function getErrorMap() {
 
 // node_modules/zod/v3/helpers/parseUtil.js
 var makeIssue = (params) => {
-  const { data, path: path6, errorMaps, issueData } = params;
-  const fullPath = [...path6, ...issueData.path || []];
+  const { data, path: path7, errorMaps, issueData } = params;
+  const fullPath = [...path7, ...issueData.path || []];
   const fullIssue = {
     ...issueData,
     path: fullPath
@@ -7742,15 +7742,15 @@ var makeIssue = (params) => {
       message: issueData.message
     };
   }
-  let errorMessage = "";
+  let errorMessage2 = "";
   const maps = errorMaps.filter((m) => !!m).slice().reverse();
   for (const map of maps) {
-    errorMessage = map(fullIssue, { data, defaultError: errorMessage }).message;
+    errorMessage2 = map(fullIssue, { data, defaultError: errorMessage2 }).message;
   }
   return {
     ...issueData,
     path: fullPath,
-    message: errorMessage
+    message: errorMessage2
   };
 };
 var EMPTY_PATH = [];
@@ -7846,11 +7846,11 @@ var errorUtil;
 
 // node_modules/zod/v3/types.js
 var ParseInputLazyPath = class {
-  constructor(parent, value, path6, key) {
+  constructor(parent, value, path7, key) {
     this._cachedPath = [];
     this.parent = parent;
     this.data = value;
-    this._path = path6;
+    this._path = path7;
     this._key = key;
   }
   get path() {
@@ -11488,10 +11488,10 @@ function assignProp(target, prop, value) {
     configurable: true
   });
 }
-function getElementAtPath(obj, path6) {
-  if (!path6)
+function getElementAtPath(obj, path7) {
+  if (!path7)
     return obj;
-  return path6.reduce((acc, key) => acc?.[key], obj);
+  return path7.reduce((acc, key) => acc?.[key], obj);
 }
 function promiseAllObject(promisesObj) {
   const keys = Object.keys(promisesObj);
@@ -11811,11 +11811,11 @@ function aborted(x, startIndex = 0) {
   }
   return false;
 }
-function prefixIssues(path6, issues) {
+function prefixIssues(path7, issues) {
   return issues.map((iss) => {
     var _a;
     (_a = iss).path ?? (_a.path = []);
-    iss.path.unshift(path6);
+    iss.path.unshift(path7);
     return iss;
   });
 }
@@ -15228,11 +15228,11 @@ function normalizeObjectSchema(schema) {
   }
   return void 0;
 }
-function getDotPath(path6) {
-  if (path6.length === 0) {
+function getDotPath(path7) {
+  if (path7.length === 0) {
     return "object root";
   }
-  return path6.reduce((acc, seg, index) => {
+  return path7.reduce((acc, seg, index) => {
     if (index === 0) {
       return String(seg);
     }
@@ -17591,19 +17591,19 @@ var getRefs = (options) => {
 };
 
 // node_modules/zod-to-json-schema/dist/esm/errorMessages.js
-function addErrorMessage(res, key, errorMessage, refs) {
+function addErrorMessage(res, key, errorMessage2, refs) {
   if (!refs?.errorMessages)
     return;
-  if (errorMessage) {
+  if (errorMessage2) {
     res.errorMessage = {
       ...res.errorMessage,
-      [key]: errorMessage
+      [key]: errorMessage2
     };
   }
 }
-function setResponseValueAndErrors(res, key, value, errorMessage, refs) {
+function setResponseValueAndErrors(res, key, value, errorMessage2, refs) {
   res[key] = value;
-  addErrorMessage(res, key, errorMessage, refs);
+  addErrorMessage(res, key, errorMessage2, refs);
 }
 
 // node_modules/zod-to-json-schema/dist/esm/getRelativePath.js
@@ -18917,8 +18917,8 @@ var Protocol = class {
                   if (queuedMessage.type === "response") {
                     resolver(message);
                   } else {
-                    const errorMessage = message;
-                    const error2 = new McpError(errorMessage.error.code, errorMessage.error.message, errorMessage.error.data);
+                    const errorMessage2 = message;
+                    const error2 = new McpError(errorMessage2.error.code, errorMessage2.error.message, errorMessage2.error.data);
                     resolver(error2);
                   }
                 } else {
@@ -20229,23 +20229,23 @@ var Server = class extends Protocol {
       const wrappedHandler = async (request, extra) => {
         const validatedRequest = safeParse2(CallToolRequestSchema, request);
         if (!validatedRequest.success) {
-          const errorMessage = validatedRequest.error instanceof Error ? validatedRequest.error.message : String(validatedRequest.error);
-          throw new McpError(ErrorCode.InvalidParams, `Invalid tools/call request: ${errorMessage}`);
+          const errorMessage2 = validatedRequest.error instanceof Error ? validatedRequest.error.message : String(validatedRequest.error);
+          throw new McpError(ErrorCode.InvalidParams, `Invalid tools/call request: ${errorMessage2}`);
         }
         const { params } = validatedRequest.data;
         const result = await Promise.resolve(handler(request, extra));
         if (params.task) {
           const taskValidationResult = safeParse2(CreateTaskResultSchema, result);
           if (!taskValidationResult.success) {
-            const errorMessage = taskValidationResult.error instanceof Error ? taskValidationResult.error.message : String(taskValidationResult.error);
-            throw new McpError(ErrorCode.InvalidParams, `Invalid task creation result: ${errorMessage}`);
+            const errorMessage2 = taskValidationResult.error instanceof Error ? taskValidationResult.error.message : String(taskValidationResult.error);
+            throw new McpError(ErrorCode.InvalidParams, `Invalid task creation result: ${errorMessage2}`);
           }
           return taskValidationResult.data;
         }
         const validationResult = safeParse2(CallToolResultSchema, result);
         if (!validationResult.success) {
-          const errorMessage = validationResult.error instanceof Error ? validationResult.error.message : String(validationResult.error);
-          throw new McpError(ErrorCode.InvalidParams, `Invalid tools/call result: ${errorMessage}`);
+          const errorMessage2 = validationResult.error instanceof Error ? validationResult.error.message : String(validationResult.error);
+          throw new McpError(ErrorCode.InvalidParams, `Invalid tools/call result: ${errorMessage2}`);
         }
         return validationResult.data;
       };
@@ -20785,12 +20785,12 @@ var McpServer = class {
    * @param errorMessage - The error message.
    * @returns The tool error result.
    */
-  createToolError(errorMessage) {
+  createToolError(errorMessage2) {
     return {
       content: [
         {
           type: "text",
-          text: errorMessage
+          text: errorMessage2
         }
       ],
       isError: true
@@ -20811,8 +20811,8 @@ var McpServer = class {
     const parseResult = await safeParseAsync2(schemaToParse, args ?? {});
     if (!parseResult.success) {
       const error2 = "error" in parseResult ? parseResult.error : "Unknown error";
-      const errorMessage = getParseErrorMessage(error2);
-      throw new McpError(ErrorCode.InvalidParams, `Input validation error: Invalid arguments for tool ${toolName}: ${errorMessage}`);
+      const errorMessage2 = getParseErrorMessage(error2);
+      throw new McpError(ErrorCode.InvalidParams, `Input validation error: Invalid arguments for tool ${toolName}: ${errorMessage2}`);
     }
     return parseResult.data;
   }
@@ -20836,8 +20836,8 @@ var McpServer = class {
     const parseResult = await safeParseAsync2(outputObj, result.structuredContent);
     if (!parseResult.success) {
       const error2 = "error" in parseResult ? parseResult.error : "Unknown error";
-      const errorMessage = getParseErrorMessage(error2);
-      throw new McpError(ErrorCode.InvalidParams, `Output validation error: Invalid structured content for tool ${toolName}: ${errorMessage}`);
+      const errorMessage2 = getParseErrorMessage(error2);
+      throw new McpError(ErrorCode.InvalidParams, `Output validation error: Invalid structured content for tool ${toolName}: ${errorMessage2}`);
     }
   }
   /**
@@ -21049,8 +21049,8 @@ var McpServer = class {
         const parseResult = await safeParseAsync2(argsObj, request.params.arguments ?? {});
         if (!parseResult.success) {
           const error2 = "error" in parseResult ? parseResult.error : "Unknown error";
-          const errorMessage = getParseErrorMessage(error2);
-          throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for prompt ${request.params.name}: ${errorMessage}`);
+          const errorMessage2 = getParseErrorMessage(error2);
+          throw new McpError(ErrorCode.InvalidParams, `Invalid arguments for prompt ${request.params.name}: ${errorMessage2}`);
         }
         const args = parseResult.data;
         const cb = prompt.callback;
@@ -21561,9 +21561,9 @@ var StdioServerTransport = class {
 };
 
 // src/core/worker-manager.ts
-import crypto2 from "node:crypto";
-import fs4 from "node:fs";
-import path5 from "node:path";
+import crypto3 from "node:crypto";
+import fs5 from "node:fs";
+import path6 from "node:path";
 
 // src/rpc/pi-rpc-client.ts
 import { EventEmitter } from "node:events";
@@ -21632,6 +21632,15 @@ var JsonlDecoder = class {
 };
 
 // src/rpc/rpc-types.ts
+var THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max"
+];
 var BLOCKING_UI_METHODS = /* @__PURE__ */ new Set([
   "select",
   "confirm",
@@ -21980,6 +21989,367 @@ var PiRpcClient = class _PiRpcClient extends EventEmitter {
     }
   }
 };
+
+// src/core/model-policy.ts
+import { execFile, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs2 from "node:fs";
+import os2 from "node:os";
+import path2 from "node:path";
+var MODEL_POLICY_FILE_ENV = "AGY_ORCHESTRATES_PI_MODEL_POLICY_FILE";
+var MODEL_POLICY_FILENAME = "model-policy.json";
+var DEFAULT_DISCOVERY_TIMEOUT_MS = 2500;
+var MAX_DISCOVERY_OUTPUT_BYTES = 4 * 1024 * 1024;
+var MODEL_TIERS = ["light", "standard", "heavy"];
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function errorMessage(error2) {
+  return error2 instanceof Error ? error2.message : String(error2);
+}
+function defaultModelPolicyPath() {
+  return path2.join(
+    os2.homedir(),
+    ".gemini",
+    "antigravity-cli",
+    "plugin_data",
+    "agy-orchestrates-pi",
+    MODEL_POLICY_FILENAME
+  );
+}
+function resolveModelPolicyPath(env = process.env) {
+  const explicitFile = env[MODEL_POLICY_FILE_ENV]?.trim();
+  if (explicitFile) {
+    return path2.resolve(explicitFile);
+  }
+  const pluginDataDir = env.PLUGIN_DATA?.trim();
+  if (pluginDataDir) {
+    return path2.join(path2.resolve(pluginDataDir), MODEL_POLICY_FILENAME);
+  }
+  return defaultModelPolicyPath();
+}
+function runGit(cwd, args) {
+  const result = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    timeout: 5e3,
+    stdio: ["ignore", "pipe", "ignore"]
+  });
+  if (result.error || result.status !== 0) {
+    return null;
+  }
+  const value = (result.stdout ?? "").trim();
+  return value.length > 0 ? value : null;
+}
+function resolveProjectKey(cwd) {
+  const requested = cwd?.trim();
+  const resolvedCwd = path2.resolve(requested && requested.length > 0 ? requested : process.cwd());
+  const commonDir = runGit(resolvedCwd, ["rev-parse", "--git-common-dir"]);
+  if (commonDir) {
+    const absoluteCommonDir = path2.isAbsolute(commonDir) ? path2.resolve(commonDir) : path2.resolve(resolvedCwd, commonDir);
+    if (path2.basename(absoluteCommonDir) === ".git") {
+      return path2.dirname(absoluteCommonDir);
+    }
+    const topLevel = runGit(resolvedCwd, ["rev-parse", "--show-toplevel"]);
+    if (topLevel) {
+      return path2.resolve(resolvedCwd, topLevel);
+    }
+  }
+  return resolvedCwd;
+}
+function parseThinkingLevel(value, context) {
+  if (THINKING_LEVELS.includes(value)) {
+    return value;
+  }
+  throw new Error(
+    `Invalid thinking level "${value}" at ${context}; expected one of: ${THINKING_LEVELS.join(", ")}`
+  );
+}
+function normalizeModelSlot(input, context = "slot") {
+  if (!isRecord(input)) {
+    throw new Error(`Invalid Model Policy ${context}: expected an object`);
+  }
+  const slot = {};
+  for (const field of ["provider", "model"]) {
+    const value = input[field];
+    if (value === void 0 || value === null) continue;
+    if (typeof value !== "string") {
+      throw new Error(`Invalid Model Policy ${context}: "${field}" must be a string`);
+    }
+    const trimmed = value.trim();
+    if (trimmed.length > 0) {
+      slot[field] = trimmed;
+    }
+  }
+  const thinking = input.thinking;
+  if (thinking !== void 0 && thinking !== null) {
+    if (typeof thinking !== "string") {
+      throw new Error(`Invalid Model Policy ${context}: "thinking" must be a string`);
+    }
+    const trimmed = thinking.trim();
+    if (trimmed.length > 0) {
+      slot.thinking = parseThinkingLevel(trimmed, context);
+    }
+  }
+  return slot;
+}
+function normalizeModelPolicyConfig(input) {
+  if (!isRecord(input)) {
+    throw new Error('Model Policy must be an object with a supported "mode"');
+  }
+  const mode = input.mode;
+  switch (mode) {
+    case "tiered": {
+      const tiers = {};
+      const rawTiers = input.tiers;
+      if (rawTiers !== void 0 && rawTiers !== null) {
+        if (!isRecord(rawTiers)) {
+          throw new Error('Invalid tiered Model Policy: "tiers" must be an object');
+        }
+        for (const tier of MODEL_TIERS) {
+          const rawSlot = rawTiers[tier];
+          if (rawSlot === void 0 || rawSlot === null) continue;
+          tiers[tier] = normalizeModelSlot(rawSlot, `tiers.${tier}`);
+        }
+      }
+      return { mode: "tiered", tiers };
+    }
+    case "fixed": {
+      const rawFixed = input.fixed;
+      if (rawFixed === void 0 || rawFixed === null) {
+        return { mode: "fixed", fixed: {} };
+      }
+      return { mode: "fixed", fixed: normalizeModelSlot(rawFixed, "fixed") };
+    }
+    case "pi-default":
+      return { mode: "pi-default" };
+    default:
+      throw new Error(
+        `Unsupported Model Policy mode: ${String(mode)}; expected "tiered", "fixed", or "pi-default"`
+      );
+  }
+}
+function normalizeModelPolicyDocument(input, storagePath) {
+  if (!isRecord(input)) {
+    throw new Error(`Model Policy file at ${storagePath} must contain a JSON object`);
+  }
+  if (input.version !== void 0 && input.version !== 1) {
+    throw new Error(
+      `Unsupported Model Policy version ${String(input.version)} in ${storagePath}; expected 1`
+    );
+  }
+  const document = { version: 1 };
+  if (input.global !== void 0 && input.global !== null) {
+    try {
+      document.global = normalizeModelPolicyConfig(input.global);
+    } catch (error2) {
+      throw new Error(`Invalid global Model Policy in ${storagePath}: ${errorMessage(error2)}`);
+    }
+  }
+  if (input.projects !== void 0 && input.projects !== null) {
+    if (!isRecord(input.projects)) {
+      throw new Error(`Invalid projects map in Model Policy file at ${storagePath}`);
+    }
+    const projects = {};
+    for (const [rawKey, value] of Object.entries(input.projects)) {
+      const projectKey = rawKey.trim();
+      if (projectKey.length === 0) continue;
+      try {
+        projects[projectKey] = normalizeModelPolicyConfig(value);
+      } catch (error2) {
+        throw new Error(
+          `Invalid Model Policy for project ${projectKey} in ${storagePath}: ${errorMessage(error2)}`
+        );
+      }
+    }
+    if (Object.keys(projects).length > 0) {
+      document.projects = projects;
+    }
+  }
+  return document;
+}
+function readModelPolicyDocument(env = process.env) {
+  const storagePath = resolveModelPolicyPath(env);
+  let raw;
+  try {
+    raw = fs2.readFileSync(storagePath, "utf8");
+  } catch (error2) {
+    if (error2.code === "ENOENT") {
+      return { document: { version: 1 }, storagePath, exists: false };
+    }
+    throw new Error(`Unable to read Model Policy file at ${storagePath}: ${errorMessage(error2)}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error2) {
+    throw new Error(
+      `Model Policy file at ${storagePath} is not valid JSON: ${errorMessage(error2)}`
+    );
+  }
+  return { document: normalizeModelPolicyDocument(parsed, storagePath), storagePath, exists: true };
+}
+function writeModelPolicyDocument(storagePath, document) {
+  const directory = path2.dirname(storagePath);
+  try {
+    fs2.mkdirSync(directory, { recursive: true });
+  } catch (error2) {
+    throw new Error(
+      `Unable to create Model Policy directory ${directory}: ${errorMessage(error2)}`
+    );
+  }
+  const tempPath = path2.join(
+    directory,
+    `.${path2.basename(storagePath)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
+  );
+  try {
+    fs2.writeFileSync(tempPath, `${JSON.stringify(document, null, 2)}
+`, { mode: 384 });
+    fs2.renameSync(tempPath, storagePath);
+  } catch (error2) {
+    try {
+      fs2.unlinkSync(tempPath);
+    } catch {
+    }
+    throw new Error(`Unable to write Model Policy file at ${storagePath}: ${errorMessage(error2)}`);
+  }
+}
+async function getModelPolicyState(params = {}) {
+  const { document, storagePath } = readModelPolicyDocument(params.env);
+  const projectKey = resolveProjectKey(params.cwd);
+  const globalPolicy = document.global ?? null;
+  const projectPolicy = document.projects?.[projectKey] ?? null;
+  const effectiveScope = projectPolicy ? "project" : globalPolicy ? "global" : "default";
+  const effective = projectPolicy ?? globalPolicy ?? { mode: "pi-default" };
+  const state = {
+    storagePath,
+    projectKey,
+    effectiveScope,
+    effective,
+    global: globalPolicy,
+    project: projectPolicy
+  };
+  if (params.includeAvailableModels) {
+    state.availableModels = await discoverPiModels();
+  }
+  return state;
+}
+async function setModelPolicy(params) {
+  const { document, storagePath } = readModelPolicyDocument(params.env);
+  const policy = normalizeModelPolicyConfig(params.policy);
+  if (params.scope === "project") {
+    const projectKey = resolveProjectKey(params.cwd);
+    document.projects = { ...document.projects ?? {}, [projectKey]: policy };
+  } else if (params.scope === "global") {
+    document.global = policy;
+  } else {
+    throw new Error(`Unsupported Model Policy scope: ${String(params.scope)}`);
+  }
+  writeModelPolicyDocument(storagePath, document);
+  return getModelPolicyState({ cwd: params.cwd, env: params.env });
+}
+async function clearModelPolicy(params) {
+  const { document, storagePath, exists } = readModelPolicyDocument(params.env);
+  let changed = false;
+  if (params.scope === "project") {
+    const projectKey = resolveProjectKey(params.cwd);
+    if (document.projects && Object.hasOwn(document.projects, projectKey)) {
+      delete document.projects[projectKey];
+      changed = true;
+      if (Object.keys(document.projects).length === 0) {
+        delete document.projects;
+      }
+    }
+  } else if (params.scope === "global") {
+    if (document.global !== void 0) {
+      delete document.global;
+      changed = true;
+    }
+  } else {
+    throw new Error(`Unsupported Model Policy scope: ${String(params.scope)}`);
+  }
+  if (exists && changed) {
+    writeModelPolicyDocument(storagePath, document);
+  }
+  return getModelPolicyState({ cwd: params.cwd, env: params.env });
+}
+function parseYesNo(value) {
+  if (value === "yes") return true;
+  if (value === "no") return false;
+  return void 0;
+}
+function parseModelList(output) {
+  const models = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    const columns = line.split(/\s+/);
+    const [provider, model, context, maxOut, thinking, images] = columns;
+    if (!provider || !model) continue;
+    if (provider === "provider" && model === "model") continue;
+    const entry = { provider, model, raw: line };
+    if (context) entry.context = context;
+    if (maxOut) entry.maxOut = maxOut;
+    const thinkingValue = parseYesNo(thinking);
+    if (thinkingValue !== void 0) entry.thinking = thinkingValue;
+    const imagesValue = parseYesNo(images);
+    if (imagesValue !== void 0) entry.images = imagesValue;
+    models.push(entry);
+  }
+  return models;
+}
+function runListModelsCommand(bin, timeoutMs, env) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      bin,
+      ["--list-models"],
+      {
+        encoding: "utf8",
+        timeout: timeoutMs,
+        killSignal: "SIGKILL",
+        maxBuffer: MAX_DISCOVERY_OUTPUT_BYTES,
+        env,
+        windowsHide: true
+      },
+      (error2, stdout) => {
+        if (error2) {
+          reject(error2);
+          return;
+        }
+        resolve(typeof stdout === "string" ? stdout : String(stdout ?? ""));
+      }
+    );
+  });
+}
+function describeDiscoveryError(error2, timeoutMs) {
+  const execError = error2;
+  if (execError?.code === "ENOENT") {
+    return "pi --list-models unavailable: pi executable not found";
+  }
+  if (execError?.killed || execError?.signal) {
+    return `pi --list-models timed out after ${timeoutMs}ms`;
+  }
+  const stderr = Buffer.isBuffer(execError?.stderr) ? execError.stderr.toString("utf8").trim() : typeof execError?.stderr === "string" ? execError.stderr.trim() : "";
+  if (typeof execError?.code === "number") {
+    return `pi --list-models exited with code ${execError.code}${stderr ? `: ${stderr}` : ""}`;
+  }
+  return errorMessage(error2);
+}
+async function discoverPiModels(options = {}) {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_DISCOVERY_TIMEOUT_MS;
+  let piBin;
+  try {
+    piBin = resolvePiBinary(options.piBin);
+  } catch (error2) {
+    return { available: false, models: [], error: errorMessage(error2) };
+  }
+  try {
+    const raw = await runListModelsCommand(piBin, timeoutMs, options.env ?? process.env);
+    return { available: true, models: parseModelList(raw), raw };
+  } catch (error2) {
+    return { available: false, models: [], error: describeDiscoveryError(error2, timeoutMs) };
+  }
+}
 
 // src/core/task-lifecycle.ts
 var MAX_RECENT_TOOLS = 20;
@@ -22398,17 +22768,17 @@ function mergeSessionStats(existing, stats) {
 }
 
 // src/core/wakeup.ts
-import crypto from "node:crypto";
-import fs2 from "node:fs";
-import os2 from "node:os";
-import path3 from "node:path";
+import crypto2 from "node:crypto";
+import fs3 from "node:fs";
+import os3 from "node:os";
+import path4 from "node:path";
 import { fileURLToPath } from "node:url";
 
 // src/core/paths.ts
-import path2 from "node:path";
+import path3 from "node:path";
 function isSameOrSubpath(candidatePath, rootPath) {
-  const rel = path2.relative(path2.resolve(rootPath), path2.resolve(candidatePath));
-  return rel === "" || rel !== ".." && !rel.startsWith(`..${path2.sep}`) && !path2.isAbsolute(rel);
+  const rel = path3.relative(path3.resolve(rootPath), path3.resolve(candidatePath));
+  return rel === "" || rel !== ".." && !rel.startsWith(`..${path3.sep}`) && !path3.isAbsolute(rel);
 }
 
 // src/core/wakeup.ts
@@ -22424,7 +22794,7 @@ function isAttentionOrTerminalStatus(status) {
   return status === "needs_input" || isSettledTaskStatus(status);
 }
 function matchesTaskCwd(snapshot, cwdFilter) {
-  const normalizedFilter = path3.resolve(cwdFilter);
+  const normalizedFilter = path4.resolve(cwdFilter);
   const candidates = [snapshot.cwd, snapshot.workspaceCwd, snapshot.repoRoot];
   return candidates.some(
     (candidate) => typeof candidate === "string" && candidate.length > 0 && isSameOrSubpath(candidate, normalizedFilter)
@@ -22433,19 +22803,19 @@ function matchesTaskCwd(snapshot, cwdFilter) {
 function resolveWakeupStateDir(options) {
   const explicit = options?.stateDir?.trim();
   if (explicit) {
-    return path3.resolve(explicit);
+    return path4.resolve(explicit);
   }
   const env = options?.env ?? process.env;
   const fromEnv = env.AGY_ORCHESTRATES_PI_STATE_DIR?.trim();
   if (fromEnv) {
-    return path3.resolve(fromEnv);
+    return path4.resolve(fromEnv);
   }
   if (options?.scriptUrl) {
     try {
-      const scriptDir = path3.dirname(fileURLToPath(options.scriptUrl));
-      if (path3.basename(scriptDir) === "bin") {
-        const candidate = path3.resolve(scriptDir, "..");
-        if (fs2.existsSync(path3.join(candidate, "tasks"))) {
+      const scriptDir = path4.dirname(fileURLToPath(options.scriptUrl));
+      if (path4.basename(scriptDir) === "bin") {
+        const candidate = path4.resolve(scriptDir, "..");
+        if (fs3.existsSync(path4.join(candidate, "tasks"))) {
           return candidate;
         }
       }
@@ -22453,14 +22823,14 @@ function resolveWakeupStateDir(options) {
     }
   }
   const uid = typeof process.getuid === "function" ? process.getuid() : "user";
-  return path3.join(os2.tmpdir(), `agy-orchestrates-pi-${uid}`);
+  return path4.join(os3.tmpdir(), `agy-orchestrates-pi-${uid}`);
 }
 function quoteShellArg(value) {
   const escaped = value.replace(/(["\\$`])/g, "\\$1");
   return `"${escaped}"`;
 }
 function formatWaitCommand(waiterPath, cwd, taskIds) {
-  const parts = ["node", quoteShellArg(waiterPath), "--cwd", quoteShellArg(path3.resolve(cwd))];
+  const parts = ["node", quoteShellArg(waiterPath), "--cwd", quoteShellArg(path4.resolve(cwd))];
   if (taskIds && taskIds.length > 0) {
     parts.push("--task", quoteShellArg(taskIds.join(",")));
   }
@@ -22476,14 +22846,14 @@ function isPidAlive(pid) {
   }
 }
 function locateWaiterBundle() {
-  const here = path3.dirname(fileURLToPath(import.meta.url));
+  const here = path4.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path3.resolve(here, "waiter.js"),
-    path3.resolve(here, "../dist/waiter.js"),
-    path3.resolve(here, "../../dist/waiter.js")
+    path4.resolve(here, "waiter.js"),
+    path4.resolve(here, "../dist/waiter.js"),
+    path4.resolve(here, "../../dist/waiter.js")
   ];
   for (const candidate of candidates) {
-    if (fs2.existsSync(candidate)) {
+    if (fs3.existsSync(candidate)) {
       return candidate;
     }
   }
@@ -22492,26 +22862,26 @@ function locateWaiterBundle() {
   );
 }
 function writeAtomic(finalPath, content, mode = 384) {
-  fs2.mkdirSync(path3.dirname(finalPath), { recursive: true, mode: 448 });
-  const suffix = crypto.randomBytes(6).toString("hex");
+  fs3.mkdirSync(path4.dirname(finalPath), { recursive: true, mode: 448 });
+  const suffix = crypto2.randomBytes(6).toString("hex");
   const tmpPath = `${finalPath}.${process.pid}.${suffix}.tmp`;
-  fs2.writeFileSync(tmpPath, content, {
+  fs3.writeFileSync(tmpPath, content, {
     ...typeof content === "string" ? { encoding: "utf8" } : {},
     mode
   });
-  fs2.renameSync(tmpPath, finalPath);
+  fs3.renameSync(tmpPath, finalPath);
 }
 function collectWorkspaceRoots(input) {
   const roots = /* @__PURE__ */ new Set();
   if (Array.isArray(input.workspacePaths)) {
     for (const p of input.workspacePaths) {
       if (typeof p === "string" && p.trim()) {
-        roots.add(path3.resolve(p.trim()));
+        roots.add(path4.resolve(p.trim()));
       }
     }
   }
   if (typeof input.cwd === "string" && input.cwd.trim()) {
-    roots.add(path3.resolve(input.cwd.trim()));
+    roots.add(path4.resolve(input.cwd.trim()));
   }
   return Array.from(roots);
 }
@@ -22519,28 +22889,28 @@ function formatTaskList(tasks) {
   return tasks.map((t) => t.name ? `${t.taskId} (${t.name})` : t.taskId).join(", ");
 }
 function createObserverForDir(stateDir) {
-  const tasksDir = path3.join(stateDir, "tasks");
-  const logsDir = path3.join(stateDir, "logs");
-  const waiterPath = path3.join(stateDir, "bin", "wait.mjs");
-  const taskFilePath = (taskId) => path3.join(tasksDir, `${taskId}.json`);
-  const stderrFilePath = (taskId) => path3.join(logsDir, `${taskId}.stderr`);
+  const tasksDir = path4.join(stateDir, "tasks");
+  const logsDir = path4.join(stateDir, "logs");
+  const waiterPath = path4.join(stateDir, "bin", "wait.mjs");
+  const taskFilePath = (taskId) => path4.join(tasksDir, `${taskId}.json`);
+  const stderrFilePath = (taskId) => path4.join(logsDir, `${taskId}.stderr`);
   const readTask = (taskId) => {
     const filePath = taskFilePath(taskId);
     try {
-      const raw = fs2.readFileSync(filePath, "utf8");
+      const raw = fs3.readFileSync(filePath, "utf8");
       return JSON.parse(raw);
     } catch {
       return null;
     }
   };
   const listTasks = (cwdFilter) => {
-    if (!fs2.existsSync(tasksDir)) {
+    if (!fs3.existsSync(tasksDir)) {
       return [];
     }
-    const normalizedFilter = cwdFilter ? path3.resolve(cwdFilter) : null;
+    const normalizedFilter = cwdFilter ? path4.resolve(cwdFilter) : null;
     let entries;
     try {
-      entries = fs2.readdirSync(tasksDir);
+      entries = fs3.readdirSync(tasksDir);
     } catch {
       return [];
     }
@@ -22548,7 +22918,7 @@ function createObserverForDir(stateDir) {
     for (const entry of entries) {
       if (!entry.endsWith(".json")) continue;
       try {
-        const raw = fs2.readFileSync(path3.join(tasksDir, entry), "utf8");
+        const raw = fs3.readFileSync(path4.join(tasksDir, entry), "utf8");
         const snapshot = JSON.parse(raw);
         if (normalizedFilter && !matchesTaskCwd(snapshot, normalizedFilter)) {
           continue;
@@ -22562,7 +22932,7 @@ function createObserverForDir(stateDir) {
   };
   const readStderr = (taskId) => {
     try {
-      return fs2.readFileSync(stderrFilePath(taskId), "utf8");
+      return fs3.readFileSync(stderrFilePath(taskId), "utf8");
     } catch {
       return "";
     }
@@ -22646,7 +23016,7 @@ function createObserverForDir(stateDir) {
       };
       options?.signal?.addEventListener("abort", onAbort, { once: true });
       try {
-        watcher = fs2.watch(tasksDir, check2);
+        watcher = fs3.watch(tasksDir, check2);
         watcher.on("error", () => {
         });
       } catch {
@@ -22726,18 +23096,18 @@ function openWakeupWriter(options) {
     env: options?.env
   });
   const observer = createObserverForDir(stateDir);
-  const logsDir = path3.join(stateDir, "logs");
-  const worktreesDir = path3.join(stateDir, "worktrees");
+  const logsDir = path4.join(stateDir, "logs");
+  const worktreesDir = path4.join(stateDir, "worktrees");
   const probePid = options?.probePidAlive ?? isPidAlive;
-  fs2.mkdirSync(observer.tasksDir, { recursive: true, mode: 448 });
-  fs2.mkdirSync(logsDir, { recursive: true, mode: 448 });
-  const taskFilePath = (taskId) => path3.join(observer.tasksDir, `${taskId}.json`);
-  const stderrFilePath = (taskId) => path3.join(logsDir, `${taskId}.stderr`);
+  fs3.mkdirSync(observer.tasksDir, { recursive: true, mode: 448 });
+  fs3.mkdirSync(logsDir, { recursive: true, mode: 448 });
+  const taskFilePath = (taskId) => path4.join(observer.tasksDir, `${taskId}.json`);
+  const stderrFilePath = (taskId) => path4.join(logsDir, `${taskId}.stderr`);
   const stageWaiter = () => {
-    const sourceBuf = fs2.readFileSync(locateWaiterBundle());
+    const sourceBuf = fs3.readFileSync(locateWaiterBundle());
     const destPath = observer.waiterPath;
     try {
-      if (fs2.existsSync(destPath) && fs2.readFileSync(destPath).equals(sourceBuf)) {
+      if (fs3.existsSync(destPath) && fs3.readFileSync(destPath).equals(sourceBuf)) {
         return destPath;
       }
     } catch {
@@ -22797,11 +23167,11 @@ function openWakeupWriter(options) {
 }
 
 // src/core/worktree-manager.ts
-import { execFile } from "node:child_process";
-import fs3 from "node:fs";
-import path4 from "node:path";
+import { execFile as execFile2 } from "node:child_process";
+import fs4 from "node:fs";
+import path5 from "node:path";
 import { promisify } from "node:util";
-var execFileAsync = promisify(execFile);
+var execFileAsync = promisify(execFile2);
 function formatGitError(err) {
   if (err && typeof err === "object") {
     const gitErr = err;
@@ -22813,7 +23183,7 @@ function formatGitError(err) {
   }
   return String(err);
 }
-async function runGit(cwd, args) {
+async function runGit2(cwd, args) {
   const { stdout } = await execFileAsync("git", args, {
     cwd,
     encoding: "utf8",
@@ -22824,7 +23194,7 @@ async function runGit(cwd, args) {
 var WorktreeManager = class {
   worktreesDir;
   constructor(worktreesDir) {
-    this.worktreesDir = path4.resolve(worktreesDir);
+    this.worktreesDir = path5.resolve(worktreesDir);
   }
   /**
    * Validate that `cwd` is inside a git repository with an existing HEAD commit,
@@ -22833,32 +23203,32 @@ var WorktreeManager = class {
   async createWorktree(cwd, taskId) {
     let repoRoot;
     try {
-      repoRoot = (await runGit(cwd, ["rev-parse", "--show-toplevel"])).trim();
+      repoRoot = (await runGit2(cwd, ["rev-parse", "--show-toplevel"])).trim();
     } catch (err) {
       throw new Error(
         `Worktree isolation requires a git repository (${cwd}): ${formatGitError(err)}`
       );
     }
     try {
-      await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+      await runGit2(repoRoot, ["rev-parse", "--verify", "HEAD"]);
     } catch (err) {
       throw new Error(
         `Git repository has no commits yet; cannot create worktree (${repoRoot}): ${formatGitError(err)}`
       );
     }
     const branch = `agy-orchestrates-pi/${taskId}`;
-    const worktreePath = path4.join(this.worktreesDir, taskId);
-    fs3.mkdirSync(this.worktreesDir, { recursive: true, mode: 448 });
+    const worktreePath = path5.join(this.worktreesDir, taskId);
+    fs4.mkdirSync(this.worktreesDir, { recursive: true, mode: 448 });
     try {
-      await runGit(repoRoot, ["worktree", "add", "-b", branch, worktreePath, "HEAD"]);
+      await runGit2(repoRoot, ["worktree", "add", "-b", branch, worktreePath, "HEAD"]);
     } catch (err) {
       throw new Error(
         `Failed to create git worktree at ${worktreePath} on branch ${branch}: ${formatGitError(err)}`
       );
     }
     return {
-      repoRoot: path4.resolve(repoRoot),
-      worktreePath: path4.resolve(worktreePath),
+      repoRoot: path5.resolve(repoRoot),
+      worktreePath: path5.resolve(worktreePath),
       branch
     };
   }
@@ -22867,7 +23237,7 @@ var WorktreeManager = class {
    */
   async summarizeWorktree(ref) {
     const { repoRoot, worktreePath, branch } = ref;
-    if (!fs3.existsSync(worktreePath)) {
+    if (!fs4.existsSync(worktreePath)) {
       return {
         worktreePath,
         branch,
@@ -22876,26 +23246,26 @@ var WorktreeManager = class {
         diffStat: null
       };
     }
-    const gitStatus = (await runGit(worktreePath, ["status", "--short"])).trimEnd();
+    const gitStatus = (await runGit2(worktreePath, ["status", "--short"])).trimEnd();
     let repoHead = null;
     try {
-      repoHead = (await runGit(repoRoot, ["rev-parse", "HEAD"])).trim();
+      repoHead = (await runGit2(repoRoot, ["rev-parse", "HEAD"])).trim();
     } catch {
       repoHead = null;
     }
     let commitsAhead = null;
     let diffBase = "HEAD";
     if (repoHead) {
-      const countRaw = (await runGit(worktreePath, ["rev-list", "--count", `${repoHead}..HEAD`])).trim();
+      const countRaw = (await runGit2(worktreePath, ["rev-list", "--count", `${repoHead}..HEAD`])).trim();
       const parsed = Number.parseInt(countRaw, 10);
       commitsAhead = Number.isFinite(parsed) ? parsed : 0;
       try {
-        diffBase = (await runGit(worktreePath, ["merge-base", repoHead, "HEAD"])).trim();
+        diffBase = (await runGit2(worktreePath, ["merge-base", repoHead, "HEAD"])).trim();
       } catch {
         diffBase = repoHead;
       }
     }
-    const diffStat = (await runGit(worktreePath, ["diff", "--stat", diffBase])).trimEnd();
+    const diffStat = (await runGit2(worktreePath, ["diff", "--stat", diffBase])).trimEnd();
     return {
       worktreePath,
       branch,
@@ -22907,7 +23277,7 @@ var WorktreeManager = class {
   /** Return true if the branch ref currently exists in `repoRoot`. */
   async branchExists(repoRoot, branch) {
     try {
-      await runGit(repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]);
+      await runGit2(repoRoot, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]);
       return true;
     } catch {
       return false;
@@ -22920,14 +23290,14 @@ var WorktreeManager = class {
     const { repoRoot, worktreePath, branch } = ref;
     let worktreeRemoved = false;
     let branchDeleted = false;
-    if (options.removeWorktree && fs3.existsSync(worktreePath)) {
+    if (options.removeWorktree && fs4.existsSync(worktreePath)) {
       const args = ["worktree", "remove"];
       if (options.force) {
         args.push("--force");
       }
       args.push(worktreePath);
       try {
-        await runGit(repoRoot, args);
+        await runGit2(repoRoot, args);
         worktreeRemoved = true;
       } catch (err) {
         throw new Error(
@@ -22938,7 +23308,7 @@ var WorktreeManager = class {
     if (options.deleteBranch && await this.branchExists(repoRoot, branch)) {
       const flag = options.force ? "-D" : "-d";
       try {
-        await runGit(repoRoot, ["branch", flag, branch]);
+        await runGit2(repoRoot, ["branch", flag, branch]);
         branchDeleted = true;
       } catch (err) {
         throw new Error(
@@ -22972,11 +23342,11 @@ var WorkerManager = class {
   }
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
   async dispatch(params) {
-    const requestedCwd = path5.resolve(params.cwd ?? process.cwd());
-    if (!fs4.existsSync(requestedCwd) || !fs4.statSync(requestedCwd).isDirectory()) {
+    const requestedCwd = path6.resolve(params.cwd ?? process.cwd());
+    if (!fs5.existsSync(requestedCwd) || !fs5.statSync(requestedCwd).isDirectory()) {
       throw new Error(`Working directory does not exist or is not a directory: ${requestedCwd}`);
     }
-    const taskId = `task-${crypto2.randomBytes(4).toString("hex")}`;
+    const taskId = `task-${crypto3.randomBytes(4).toString("hex")}`;
     let allocation = null;
     if (params.worktree) {
       allocation = await this.worktrees.createWorktree(requestedCwd, taskId);
@@ -23193,7 +23563,7 @@ var WorkerManager = class {
       };
     }
     const persistedTasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
-    const cwdFilter = params.cwd ? path5.resolve(params.cwd) : null;
+    const cwdFilter = params.cwd ? path6.resolve(params.cwd) : null;
     const toClose = [];
     const skipped = [];
     const seenTaskIds = /* @__PURE__ */ new Set();
@@ -23225,12 +23595,48 @@ var WorkerManager = class {
         if (seenTaskIds.has(task.taskId)) continue;
         const ref = extractWorktreeRef(task);
         if (!ref) continue;
-        const hasArtifacts = fs4.existsSync(ref.worktreePath) || await this.worktrees.branchExists(ref.repoRoot, ref.branch);
+        const hasArtifacts = fs5.existsSync(ref.worktreePath) || await this.worktrees.branchExists(ref.repoRoot, ref.branch);
         if (!hasArtifacts) continue;
         await this.tryCleanupEntry(task, true, params, cleaned, skipped);
       }
     }
     return { cleaned, skipped };
+  }
+  /**
+   * Inspect, persist, or clear the Model Policy for the current project or global scope.
+   */
+  async manageModelPolicy(params) {
+    this.validatePolicyCwd(params.cwd);
+    switch (params.action) {
+      case "get": {
+        const state = await getModelPolicyState({
+          cwd: params.cwd,
+          includeAvailableModels: params.includeAvailableModels
+        });
+        return { action: "get", ...state };
+      }
+      case "set": {
+        if (params.policy === void 0 || params.policy === null) {
+          throw new Error(
+            'pi_model_policy set requires a policy payload (for example { mode: "fixed", fixed: { model: "..." } }).'
+          );
+        }
+        const scope = params.scope ?? "project";
+        const state = await setModelPolicy({
+          scope,
+          cwd: params.cwd,
+          policy: params.policy
+        });
+        return { action: "set", scope, ...state };
+      }
+      case "clear": {
+        const scope = params.scope ?? "project";
+        const state = await clearModelPolicy({ scope, cwd: params.cwd });
+        return { action: "clear", scope, ...state };
+      }
+      default:
+        throw new Error(`Unsupported pi_model_policy action: ${String(params.action)}`);
+    }
   }
   /** Gracefully terminate all active Pi Worker subprocesses. */
   async shutdown() {
@@ -23239,6 +23645,15 @@ var WorkerManager = class {
       })
     );
     await Promise.all(closing);
+  }
+  validatePolicyCwd(cwd) {
+    if (!cwd) return;
+    const resolvedCwd = path6.resolve(cwd);
+    if (!fs5.existsSync(resolvedCwd) || !fs5.statSync(resolvedCwd).isDirectory()) {
+      throw new Error(
+        `Working directory does not exist or is not a directory: ${resolvedCwd}`
+      );
+    }
   }
   buildTaskWaitCommand(snapshot) {
     return this.store.buildWaitCommand(snapshot.workspaceCwd ?? snapshot.cwd, [snapshot.taskId]);
@@ -23433,14 +23848,28 @@ var WorkerManager = class {
 };
 
 // src/entrypoints/mcp-server.ts
-var ThinkingSchema = external_exports.enum([
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max"
+var ThinkingSchema = external_exports.enum(THINKING_LEVELS);
+var ModelSlotSchema = external_exports.object({
+  provider: external_exports.string().optional().describe("Optional Pi provider name or pattern."),
+  model: external_exports.string().optional().describe("Optional Pi model name or pattern."),
+  thinking: ThinkingSchema.optional().describe("Optional Pi thinking level.")
+});
+var ModelPolicySchema = external_exports.discriminatedUnion("mode", [
+  external_exports.object({
+    mode: external_exports.literal("tiered"),
+    tiers: external_exports.object({
+      light: ModelSlotSchema.optional(),
+      standard: ModelSlotSchema.optional(),
+      heavy: ModelSlotSchema.optional()
+    }).optional().describe("Optional provider/model/thinking slots per workload tier.")
+  }),
+  external_exports.object({
+    mode: external_exports.literal("fixed"),
+    fixed: ModelSlotSchema.optional().describe(
+      "Provider/model/thinking slot applied to every Pi Worker."
+    )
+  }),
+  external_exports.object({ mode: external_exports.literal("pi-default") })
 ]);
 function formatJsonResult(payload) {
   return {
@@ -23584,6 +24013,35 @@ function createAgyOrchestratesPiServer(manager = new WorkerManager()) {
     async (args) => {
       try {
         const result = await manager.cleanup(args);
+        return formatJsonResult(result);
+      } catch (error2) {
+        return formatErrorResult(error2);
+      }
+    }
+  );
+  server.registerTool(
+    "pi_model_policy",
+    {
+      description: "Inspect, persist, or clear the effective Model Policy (tiered, fixed, or pi-default provider/model/thinking assignment) for the current project or global scope, with optional best-effort `pi --list-models` discovery.",
+      inputSchema: {
+        action: external_exports.enum(["get", "set", "clear"]).describe("Read the effective policy, persist one, or clear a stored scope."),
+        scope: external_exports.enum(["project", "global"]).optional().describe(
+          "Scope for set/clear (defaults to project). Project keys resolve to the canonical main git repository root."
+        ),
+        cwd: external_exports.string().min(1).optional().describe(
+          "Working directory used to resolve the project key (defaults to the MCP server working directory)."
+        ),
+        policy: ModelPolicySchema.optional().describe(
+          "Policy payload for action=set. Each provider/model/thinking field and each tier is independently optional."
+        ),
+        includeAvailableModels: external_exports.boolean().optional().describe(
+          "For action=get, best-effort `pi --list-models` discovery. Degrades gracefully when pi is missing, slow, or failing."
+        )
+      }
+    },
+    async (args) => {
+      try {
+        const result = await manager.manageModelPolicy(args);
         return formatJsonResult(result);
       } catch (error2) {
         return formatErrorResult(error2);

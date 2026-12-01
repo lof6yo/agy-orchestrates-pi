@@ -11,6 +11,13 @@ import type {
   ThinkingLevel,
 } from "../rpc/rpc-types.ts";
 import {
+  clearModelPolicy,
+  getModelPolicyState,
+  setModelPolicy,
+  type ModelPolicyScope,
+  type ModelPolicyState,
+} from "./model-policy.ts";
+import {
   initTask,
   isActiveTaskStatus,
   stepTask,
@@ -115,6 +122,19 @@ export interface CleanupParams {
   force?: boolean;
   removeWorktree?: boolean;
   deleteBranch?: boolean;
+}
+
+export interface ModelPolicyParams {
+  action: "get" | "set" | "clear";
+  scope?: ModelPolicyScope;
+  cwd?: string;
+  policy?: unknown;
+  includeAvailableModels?: boolean;
+}
+
+export interface ModelPolicyResult extends ModelPolicyState {
+  action: ModelPolicyParams["action"];
+  scope?: ModelPolicyScope;
 }
 
 export interface CleanupResult {
@@ -477,12 +497,60 @@ export class WorkerManager {
     return { cleaned, skipped };
   }
 
+  /**
+   * Inspect, persist, or clear the Model Policy for the current project or global scope.
+   */
+  async manageModelPolicy(params: ModelPolicyParams): Promise<ModelPolicyResult> {
+    this.validatePolicyCwd(params.cwd);
+
+    switch (params.action) {
+      case "get": {
+        const state = await getModelPolicyState({
+          cwd: params.cwd,
+          includeAvailableModels: params.includeAvailableModels,
+        });
+        return { action: "get", ...state };
+      }
+      case "set": {
+        if (params.policy === undefined || params.policy === null) {
+          throw new Error(
+            'pi_model_policy set requires a policy payload (for example { mode: "fixed", fixed: { model: "..." } }).',
+          );
+        }
+        const scope = params.scope ?? "project";
+        const state = await setModelPolicy({
+          scope,
+          cwd: params.cwd,
+          policy: params.policy,
+        });
+        return { action: "set", scope, ...state };
+      }
+      case "clear": {
+        const scope = params.scope ?? "project";
+        const state = await clearModelPolicy({ scope, cwd: params.cwd });
+        return { action: "clear", scope, ...state };
+      }
+      default:
+        throw new Error(`Unsupported pi_model_policy action: ${String(params.action)}`);
+    }
+  }
+
   /** Gracefully terminate all active Pi Worker subprocesses. */
   async shutdown(): Promise<void> {
     const closing = Array.from(this.workers.values()).map((w) =>
       w.client.close().catch(() => {}),
     );
     await Promise.all(closing);
+  }
+
+  private validatePolicyCwd(cwd?: string): void {
+    if (!cwd) return;
+    const resolvedCwd = path.resolve(cwd);
+    if (!fs.existsSync(resolvedCwd) || !fs.statSync(resolvedCwd).isDirectory()) {
+      throw new Error(
+        `Working directory does not exist or is not a directory: ${resolvedCwd}`,
+      );
+    }
   }
 
   private buildTaskWaitCommand(snapshot: TaskSnapshot): string {

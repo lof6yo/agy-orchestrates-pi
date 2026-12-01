@@ -1,12 +1,15 @@
 /** Supported Pi thinking levels. */
-export type ThinkingLevel =
-  | "off"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "high"
-  | "xhigh"
-  | "max";
+export const THINKING_LEVELS = [
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const;
+
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
 export type PromptDisposition = "started" | "queued" | "handled";
 export type QueuedInputDisposition = "queued" | "handled";

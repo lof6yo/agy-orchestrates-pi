@@ -2,15 +2,35 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { WorkerManager } from "../core/worker-manager.ts";
+import { THINKING_LEVELS } from "../rpc/rpc-types.ts";
 
-const ThinkingSchema = z.enum([
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
+const ThinkingSchema = z.enum(THINKING_LEVELS);
+
+const ModelSlotSchema = z.object({
+  provider: z.string().optional().describe("Optional Pi provider name or pattern."),
+  model: z.string().optional().describe("Optional Pi model name or pattern."),
+  thinking: ThinkingSchema.optional().describe("Optional Pi thinking level."),
+});
+
+const ModelPolicySchema = z.discriminatedUnion("mode", [
+  z.object({
+    mode: z.literal("tiered"),
+    tiers: z
+      .object({
+        light: ModelSlotSchema.optional(),
+        standard: ModelSlotSchema.optional(),
+        heavy: ModelSlotSchema.optional(),
+      })
+      .optional()
+      .describe("Optional provider/model/thinking slots per workload tier."),
+  }),
+  z.object({
+    mode: z.literal("fixed"),
+    fixed: ModelSlotSchema.optional().describe(
+      "Provider/model/thinking slot applied to every Pi Worker.",
+    ),
+  }),
+  z.object({ mode: z.literal("pi-default") }),
 ]);
 
 function formatJsonResult(payload: unknown) {
@@ -234,6 +254,49 @@ export function createAgyOrchestratesPiServer(manager: WorkerManager = new Worke
     async (args) => {
       try {
         const result = await manager.cleanup(args);
+        return formatJsonResult(result);
+      } catch (error) {
+        return formatErrorResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
+    "pi_model_policy",
+    {
+      description:
+        "Inspect, persist, or clear the effective Model Policy (tiered, fixed, or pi-default provider/model/thinking assignment) for the current project or global scope, with optional best-effort `pi --list-models` discovery.",
+      inputSchema: {
+        action: z
+          .enum(["get", "set", "clear"])
+          .describe("Read the effective policy, persist one, or clear a stored scope."),
+        scope: z
+          .enum(["project", "global"])
+          .optional()
+          .describe(
+            "Scope for set/clear (defaults to project). Project keys resolve to the canonical main git repository root.",
+          ),
+        cwd: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Working directory used to resolve the project key (defaults to the MCP server working directory).",
+          ),
+        policy: ModelPolicySchema.optional().describe(
+          "Policy payload for action=set. Each provider/model/thinking field and each tier is independently optional.",
+        ),
+        includeAvailableModels: z
+          .boolean()
+          .optional()
+          .describe(
+            "For action=get, best-effort `pi --list-models` discovery. Degrades gracefully when pi is missing, slow, or failing.",
+          ),
+      },
+    },
+    async (args) => {
+      try {
+        const result = await manager.manageModelPolicy(args);
         return formatJsonResult(result);
       } catch (error) {
         return formatErrorResult(error);
