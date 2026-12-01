@@ -253,7 +253,10 @@ describe("Antigravity plugin bundle and strict validation", () => {
       (f) => f.severity === "error" || f.severity === "warning",
     );
     assert.deepEqual(errorsOrWarnings, []);
-    assert.ok((report.components?.skills ?? 0) >= 1, "expected at least 1 skill");
+    assert.ok(
+      (report.components?.skills ?? 0) >= 2,
+      "expected at least 2 skills (pi-orchestrator and pi-models)",
+    );
     assert.ok((report.components?.rules ?? 0) >= 1, "expected at least 1 rule");
     assert.ok((report.components?.hooks ?? 0) >= 2, "expected at least 2 hook groups");
     assert.equal(report.components?.mcpServers, 1, "expected 1 mcpServer");
@@ -317,7 +320,7 @@ describe("Antigravity plugin bundle and strict validation", () => {
     }
   });
 
-  it("wires plugin.json, mcp_config.json, hooks.json, rules/AGENTS.md, skills/pi-orchestrator/SKILL.md, and README.md", () => {
+  it("wires plugin.json, mcp_config.json, hooks.json, rules/AGENTS.md, both skills, README.md, and ADR-0002", () => {
     const pluginJson = JSON.parse(
       fs.readFileSync(path.join(REPO_ROOT, "plugin.json"), "utf8"),
     ) as Record<string, unknown>;
@@ -377,7 +380,17 @@ describe("Antigravity plugin bundle and strict validation", () => {
     for (const term of ["Orchestrator", "Pi Worker", "Delegation Task", "Wakeup", "Worktree"]) {
       assert.ok(rules.includes(term), `rules/AGENTS.md should use GLOSSARY term: ${term}`);
     }
-    for (const token of ["pi_dispatch", "waitCommand", "WaitMsBeforeAsync", "pi_status", "worktree: true"]) {
+    for (const token of [
+      "pi_dispatch",
+      "waitCommand",
+      "WaitMsBeforeAsync",
+      "pi_status",
+      "worktree: true",
+      "Model Policy",
+      "pi_model_policy",
+      "tier",
+      "usePiDefault",
+    ]) {
       assert.ok(rules.includes(token), `rules/AGENTS.md should mention ${token}`);
     }
 
@@ -385,13 +398,66 @@ describe("Antigravity plugin bundle and strict validation", () => {
     const skill = fs.readFileSync(skillPath, "utf8");
     assert.ok(Buffer.byteLength(skill, "utf8") < 24_000, "SKILL.md must stay under 24KB");
     assert.match(skill, /^---\n[\s\S]*name:\s*pi-orchestrator[\s\S]*description:/m);
-    for (const token of ["pi_dispatch", "pi_send", "pi_respond", "pi_cleanup", "needs_input", "steer", "follow_up"]) {
+    for (const token of [
+      "pi_dispatch",
+      "pi_send",
+      "pi_respond",
+      "pi_cleanup",
+      "needs_input",
+      "steer",
+      "follow_up",
+      "pi_model_policy",
+      "Model Policy",
+      "usePiDefault",
+      "light",
+    ]) {
       assert.ok(skill.includes(token), `SKILL.md should document ${token}`);
     }
 
+    const modelsSkillPath = path.join(REPO_ROOT, "skills", "pi-models", "SKILL.md");
+    assert.ok(fs.existsSync(modelsSkillPath), "skills/pi-models/SKILL.md must exist");
+    const modelsSkill = fs.readFileSync(modelsSkillPath, "utf8");
+    assert.ok(
+      Buffer.byteLength(modelsSkill, "utf8") < 24_000,
+      "skills/pi-models/SKILL.md must stay under 24KB",
+    );
+    assert.match(
+      modelsSkill,
+      /^---\n[\s\S]*name:\s*pi-models[\s\S]*description:/m,
+      "skills/pi-models/SKILL.md must declare name: pi-models and a description",
+    );
+    for (const token of ["pi_model_policy", "tiered", "fixed", "pi-default", "Model Policy"]) {
+      assert.ok(modelsSkill.includes(token), `skills/pi-models/SKILL.md should document ${token}`);
+    }
+
     const readme = fs.readFileSync(path.join(REPO_ROOT, "README.md"), "utf8");
-    for (const token of ["agy plugin install", "PI_BIN", "AGY_ORCHESTRATES_PI_STATE_DIR", "Troubleshooting", "hooks.json"]) {
+    for (const token of [
+      "agy plugin install",
+      "PI_BIN",
+      "AGY_ORCHESTRATES_PI_STATE_DIR",
+      "Troubleshooting",
+      "hooks.json",
+      "pi_model_policy",
+      "/pi-models",
+      "AGY_ORCHESTRATES_PI_MODEL_POLICY_FILE",
+      "ADR-0002",
+    ]) {
       assert.ok(readme.includes(token), `README.md should document ${token}`);
+    }
+
+    const adrPath = path.join(
+      REPO_ROOT,
+      "docs",
+      "adr",
+      "0002-model-policy-storage-and-mcp-tool.md",
+    );
+    assert.ok(
+      fs.existsSync(adrPath),
+      "docs/adr/0002-model-policy-storage-and-mcp-tool.md must exist",
+    );
+    const adr = fs.readFileSync(adrPath, "utf8");
+    for (const token of ["pi_model_policy", "Model Policy"]) {
+      assert.ok(adr.includes(token), `ADR-0002 should mention ${token}`);
     }
   });
 });
