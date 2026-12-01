@@ -23,3 +23,7 @@ _Avoid_: Callback, poll, notification
 **Worktree**:
 An isolated git working tree and branch optionally allocated to a **Pi Worker** so parallel coding tasks do not collide in the active workspace.
 _Avoid_: Sandbox, clone, branch copy
+
+**Model Policy**:
+The configuration rule governing how the **Orchestrator** and `pi_dispatch` assign `provider`, `model`, and `thinking` to a **Pi Worker** (`tiered` across `light`/`standard`/`heavy`, `fixed`, or `pi-default`), resolved per project with global defaults and per-turn overrides.
+_Avoid_: Routing config, model preset, worker profile
