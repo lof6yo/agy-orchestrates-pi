@@ -519,7 +519,7 @@ function observeWakeup(options) {
 
 // src/entrypoints/waiter.ts
 var TRIGGERED_RECENT_TOOL_LIMIT = 5;
-var DEFAULT_PROGRESS_HEARTBEAT_MS = 3e4;
+var DEFAULT_PROGRESS_HEARTBEAT_MS = 0;
 function formatElapsed(ms) {
   const safeMs = Math.max(0, Math.round(ms));
   if (safeMs < 1e3) return `${safeMs}ms`;
@@ -596,13 +596,7 @@ function createWaiterProgressTracker(options = {}) {
   const lastEmitted = /* @__PURE__ */ new Map();
   return (task, now = Date.now()) => {
     if (quiet) return null;
-    const lastTool = task.recentTools.at(-1);
-    const key = [
-      task.status,
-      lastTool?.toolCallId ?? "",
-      lastTool?.toolName ?? "",
-      getTaskToolCount(task)
-    ].join("\0");
+    const key = task.status;
     const prev = lastEmitted.get(task.taskId);
     const semanticChange = prev === void 0 || prev.key !== key;
     const heartbeatDue = heartbeatMs > 0 && prev !== void 0 && now - prev.emittedAt >= heartbeatMs;

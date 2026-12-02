@@ -188,10 +188,10 @@ process.stdin.on("data", (chunk) => {
     );
   });
 
-  it("throttles waiter progress lines to semantic changes and coarse heartbeats", () => {
+  it("throttles waiter progress lines to initial sighting and status changes", () => {
     const startedAt = "2026-01-01T00:00:00.000Z";
     const t0 = Date.parse(startedAt);
-    assert.equal(DEFAULT_PROGRESS_HEARTBEAT_MS, 30_000);
+    assert.equal(DEFAULT_PROGRESS_HEARTBEAT_MS, 0);
 
     let state = initTask({ taskId: "task-track", name: "track", cwd: "/repo", pid: 99, now: startedAt });
     state = stepTask(state, {
@@ -205,7 +205,7 @@ process.stdin.on("data", (chunk) => {
     // First sighting always emits.
     assert.equal(track(state.snapshot, t0), "[task-track · track] running — read (1 tools, 0ms)");
 
-    // Streaming text deltas bump seq but not the semantic key.
+    // Streaming text deltas bump seq but not the status.
     state = stepTask(state, {
       kind: "rpc_event",
       event: {
@@ -222,24 +222,63 @@ process.stdin.on("data", (chunk) => {
     }).state;
     assert.equal(track(state.snapshot, t0 + 2_000), null);
 
-    // A new tool start emits immediately.
-    state = stepTask(state, {
-      kind: "rpc_event",
-      event: { type: "tool_execution_start", toolCallId: "call-2", toolName: "bash" },
-    }).state;
-    assert.equal(track(state.snapshot, t0 + 3_000), "[task-track · track] running — bash (2 tools, 3s)");
+    // New tool starts keep the status at `running`, so none of them emit.
+    for (let i = 2; i <= 25; i++) {
+      state = stepTask(state, {
+        kind: "rpc_event",
+        event: { type: "tool_execution_start", toolCallId: `call-${i}`, toolName: "read" },
+      }).state;
+      assert.equal(
+        track(state.snapshot, t0 + 2_000 + i),
+        null,
+        `tool start call-${i} must not append a stderr line`,
+      );
+    }
+    assert.equal(state.snapshot.status, "running");
 
-    // Idle windows below the heartbeat threshold stay quiet; reaching it emits one heartbeat.
-    assert.equal(track(state.snapshot, t0 + 3_000 + DEFAULT_PROGRESS_HEARTBEAT_MS - 1), null);
+    // Long idle periods stay quiet because the default heartbeat is disabled.
+    assert.equal(track(state.snapshot, t0 + 60_000), null);
+
+    // A status transition emits immediately (`running` -> `needs_input`).
+    state = stepTask(state, {
+      kind: "ui_request",
+      request: {
+        type: "extension_ui_request",
+        id: "ui-ask-1",
+        method: "confirm",
+        title: "Proceed?",
+      },
+    }).state;
     assert.equal(
-      track(state.snapshot, t0 + 3_000 + DEFAULT_PROGRESS_HEARTBEAT_MS),
-      "[task-track · track] running — bash (2 tools, 33s)",
+      track(state.snapshot, t0 + 61_000),
+      "[task-track · track] needs_input — read (25 tools, 1m01s)",
+    );
+    assert.equal(track(state.snapshot, t0 + 61_500), null);
+
+    // Resuming (`needs_input` -> `running`) emits as well.
+    state = stepTask(state, {
+      kind: "respond",
+      requestId: "ui-ask-1",
+      confirmed: true,
+    }).state;
+    assert.equal(
+      track(state.snapshot, t0 + 62_000),
+      "[task-track · track] running — read (25 tools, 1m02s)",
     );
 
-    // heartbeatMs: 0 keeps semantic changes but disables periodic heartbeats.
+    // Opt-in heartbeat emits once per interval; default (no heartbeat) never does.
     const noHeartbeat = createWaiterProgressTracker({ heartbeatMs: 0 });
     assert.ok(noHeartbeat(state.snapshot, t0));
     assert.equal(noHeartbeat(state.snapshot, t0 + 60_000), null);
+
+    const heartbeat = createWaiterProgressTracker({ heartbeatMs: 30_000 });
+    assert.ok(heartbeat(state.snapshot, t0));
+    assert.equal(heartbeat(state.snapshot, t0 + 29_999), null);
+    assert.equal(
+      heartbeat(state.snapshot, t0 + 30_000),
+      "[task-track · track] running — read (25 tools, 30s)",
+    );
+    assert.equal(heartbeat(state.snapshot, t0 + 30_001), null);
 
     // quiet: true always suppresses stderr progress.
     const quiet = createWaiterProgressTracker({ quiet: true });
@@ -247,12 +286,6 @@ process.stdin.on("data", (chunk) => {
     assert.equal(quiet(state.snapshot, t0 + 60_000), null);
 
     // The rendered line uses the live toolCount, not the capped recentTools buffer.
-    for (let i = 3; i <= 25; i++) {
-      state = stepTask(state, {
-        kind: "rpc_event",
-        event: { type: "tool_execution_start", toolCallId: `call-${i}`, toolName: "read" },
-      }).state;
-    }
     assert.equal(state.snapshot.recentTools.length, 20);
     assert.match(formatWaiterProgress(state.snapshot, t0), /\(25 tools, 0ms\)$/);
   });
@@ -424,6 +457,16 @@ process.stdin.on("data", (chunk) => {
       await sleep(400);
     }
 
+    // New tool starts while the status stays `running` must not add stderr lines.
+    for (const toolCallId of ["call-b", "call-c"]) {
+      state = stepTask(state, {
+        kind: "rpc_event",
+        event: { type: "tool_execution_start", toolCallId, toolName: "bash" },
+      }).state;
+      writer.writeTask(state.snapshot);
+      await sleep(200);
+    }
+
     writer.writeTask(
       stepTask(state, {
         kind: "rpc_event",
@@ -435,10 +478,11 @@ process.stdin.on("data", (chunk) => {
     assert.equal(settledRun.code, 0, settledRun.stderr);
     const progressLines = settledRun.stderr.split("\n").filter((line) => line.length > 0);
     assert.equal(
-      progressLines.filter((line) => line.includes("running — read")).length,
+      progressLines.length,
       1,
-      `expected one running progress line, got:\n${settledRun.stderr}`,
+      `expected only the single initial running progress line, got:\n${settledRun.stderr}`,
     );
+    assert.match(progressLines[0] ?? "", /running — read \(1 tools, /);
     const compact = JSON.parse(settledRun.stdout) as { status: string; summary?: string };
     assert.equal(compact.status, "settled");
     assert.match(compact.summary ?? "", /task-no-flood \(no-flood\) completed after/);

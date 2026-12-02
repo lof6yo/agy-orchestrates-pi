@@ -38,8 +38,12 @@ export interface WaiterCliFormatOptions {
 
 const TRIGGERED_RECENT_TOOL_LIMIT = 5;
 
-/** Default idle heartbeat interval between stderr progress lines. */
-export const DEFAULT_PROGRESS_HEARTBEAT_MS = 30_000;
+/**
+ * Default idle heartbeat interval between stderr progress lines. `0` disables the
+ * periodic heartbeat, so progress is emitted only on initial sighting and status
+ * changes; opt in with `--heartbeat <seconds>`.
+ */
+export const DEFAULT_PROGRESS_HEARTBEAT_MS = 0;
 
 /** Human-readable duration such as `450ms`, `12s`, `3m05s`, or `1h02m`. */
 export function formatElapsed(ms: number): string {
@@ -149,8 +153,10 @@ interface WaiterProgressEmission {
 }
 
 /**
- * Build a stderr progress filter that emits only on semantic change (status or new
- * tool) plus a coarse idle heartbeat, so streaming text deltas never flood stderr.
+ * Build a stderr progress filter that emits only on initial sighting and Delegation
+ * Task `status` changes, so new tool starts (`23 tools` -> `24 tools`) and streaming
+ * text deltas never append stderr lines while the status is unchanged. An explicit
+ * `heartbeatMs > 0` adds a coarse idle heartbeat; `quiet` suppresses output entirely.
  */
 export function createWaiterProgressTracker(
   options: WaiterProgressTrackerOptions = {},
@@ -162,13 +168,7 @@ export function createWaiterProgressTracker(
   return (task: TaskSnapshot, now: number = Date.now()): string | null => {
     if (quiet) return null;
 
-    const lastTool = task.recentTools.at(-1);
-    const key = [
-      task.status,
-      lastTool?.toolCallId ?? "",
-      lastTool?.toolName ?? "",
-      getTaskToolCount(task),
-    ].join("\u0000");
+    const key = task.status;
 
     const prev = lastEmitted.get(task.taskId);
     const semanticChange = prev === undefined || prev.key !== key;
