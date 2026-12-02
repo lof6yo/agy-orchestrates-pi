@@ -22402,13 +22402,13 @@ async function discoverPiModels(options = {}) {
   }
 }
 
-// src/core/worker-manager.ts
-import crypto3 from "node:crypto";
-import fs5 from "node:fs";
-import path6 from "node:path";
-
 // src/core/task-lifecycle.ts
 var MAX_RECENT_TOOLS = 20;
+function normalizeConversationId(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : void 0;
+}
 function isActiveTaskStatus(status) {
   return status === "running" || status === "needs_input";
 }
@@ -22422,12 +22422,17 @@ function taskDurationMs(snapshot, now = Date.now()) {
   const ended = isSettledTaskStatus(snapshot.status) && Number.isFinite(settledEnd) ? settledEnd : now;
   return Math.max(0, Math.round(ended - started));
 }
+function getTaskToolCount(snapshot) {
+  return snapshot.stats?.toolCalls ?? snapshot.toolCount ?? snapshot.recentTools.length;
+}
 function initTask(params) {
   const now = params.now ?? (/* @__PURE__ */ new Date()).toISOString();
+  const conversationId = normalizeConversationId(params.conversationId);
   return {
     snapshot: {
       taskId: params.taskId,
       ...params.name ? { name: params.name } : {},
+      ...conversationId ? { conversationId } : {},
       cwd: params.cwd,
       ...params.workspaceCwd ? { workspaceCwd: params.workspaceCwd } : {},
       ...params.repoRoot ? { repoRoot: params.repoRoot } : {},
@@ -22441,6 +22446,7 @@ function initTask(params) {
       seq: 0,
       pendingUiRequest: null,
       recentTools: [],
+      toolCount: 0,
       lastAssistantText: null,
       error: null,
       stats: null
@@ -22526,7 +22532,8 @@ function applyRpcEvent(state, event, now) {
         status: "running"
       };
       const recentTools = [...state.snapshot.recentTools, activity].slice(-MAX_RECENT_TOOLS);
-      return persistTransition(state, { recentTools }, now);
+      const toolCount = (state.snapshot.toolCount ?? state.snapshot.recentTools.length) + 1;
+      return persistTransition(state, { recentTools, toolCount }, now);
     }
     case "tool_execution_end": {
       const endEvent = event;
@@ -22831,6 +22838,11 @@ function mergeSessionStats(existing, stats) {
   };
 }
 
+// src/core/worker-manager.ts
+import crypto3 from "node:crypto";
+import fs5 from "node:fs";
+import path6 from "node:path";
+
 // src/core/wakeup.ts
 import crypto2 from "node:crypto";
 import fs3 from "node:fs";
@@ -22948,6 +22960,129 @@ function collectWorkspaceRoots(input) {
     roots.add(path4.resolve(input.cwd.trim()));
   }
   return Array.from(roots);
+}
+var TRANSCRIPT_FULL_FILENAME = "transcript_full.jsonl";
+var IGNORED_TRANSCRIPT_ENTRY_TYPES = /* @__PURE__ */ new Set(["USER_INPUT", "PLANNER_RESPONSE"]);
+var TRANSCRIPT_METADATA_LINE = /^(?:Created At:|Completed At:)/;
+function isPlainObject3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function shouldInspectTranscriptLine(line) {
+  return line.includes("waitCommand") || line.includes("truncated_fields");
+}
+function joinTranscriptTextBlocks(blocks) {
+  return blocks.map(
+    (block) => isPlainObject3(block) && typeof block.text === "string" ? block.text : ""
+  ).filter((text) => text.length > 0).join("\n");
+}
+function transcriptEntryText(entry) {
+  if (typeof entry.content === "string") return entry.content;
+  if (Array.isArray(entry.content)) return joinTranscriptTextBlocks(entry.content);
+  if (typeof entry.output === "string") return entry.output;
+  if (typeof entry.result === "string") return entry.result;
+  return null;
+}
+function stripTranscriptResultMetadata(text) {
+  const lines = text.split(/\r?\n/);
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index].trim();
+    if (line.length === 0 || TRANSCRIPT_METADATA_LINE.test(line)) {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(index).join("\n").trim();
+}
+function taskIdFromTranscriptEntry(entry) {
+  const text = transcriptEntryText(entry);
+  if (text === null) return null;
+  const payload = stripTranscriptResultMetadata(text);
+  if (!payload.startsWith("{") || !payload.endsWith("}")) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject3(parsed)) return null;
+  const { taskId, waitCommand } = parsed;
+  if (typeof taskId !== "string" || taskId.length === 0 || typeof waitCommand !== "string" || !waitCommand.includes("--task") || !waitCommand.includes(taskId)) {
+    return null;
+  }
+  return taskId;
+}
+function parseTranscriptLine(line) {
+  try {
+    const parsed = JSON.parse(line);
+    return isPlainObject3(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function isIgnoredTranscriptEntry(entry) {
+  return typeof entry.type === "string" && IGNORED_TRANSCRIPT_ENTRY_TYPES.has(entry.type);
+}
+function readTranscriptLines(transcriptPath) {
+  try {
+    return fs3.readFileSync(transcriptPath, "utf8").split(/\r?\n/);
+  } catch {
+    return null;
+  }
+}
+function readConversationOwnedTaskIds(transcriptPath) {
+  const ownedTaskIds = /* @__PURE__ */ new Set();
+  const targetPath = transcriptPath?.trim();
+  if (!targetPath) {
+    return ownedTaskIds;
+  }
+  const lines = readTranscriptLines(targetPath);
+  if (lines === null) {
+    return ownedTaskIds;
+  }
+  const truncatedStepIndexes = /* @__PURE__ */ new Set();
+  for (const line of lines) {
+    if (!line || !shouldInspectTranscriptLine(line)) continue;
+    const entry = parseTranscriptLine(line);
+    if (entry === null || isIgnoredTranscriptEntry(entry)) continue;
+    if (Array.isArray(entry.truncated_fields) && entry.truncated_fields.includes("content")) {
+      if (typeof entry.step_index === "number") {
+        truncatedStepIndexes.add(entry.step_index);
+      }
+      continue;
+    }
+    const taskId = taskIdFromTranscriptEntry(entry);
+    if (taskId !== null) {
+      ownedTaskIds.add(taskId);
+    }
+  }
+  if (truncatedStepIndexes.size === 0) {
+    return ownedTaskIds;
+  }
+  const fullTranscriptPath = path4.join(
+    path4.dirname(targetPath),
+    TRANSCRIPT_FULL_FILENAME
+  );
+  if (!fs3.existsSync(fullTranscriptPath)) {
+    return ownedTaskIds;
+  }
+  const fullLines = readTranscriptLines(fullTranscriptPath);
+  if (fullLines === null) {
+    return ownedTaskIds;
+  }
+  for (const line of fullLines) {
+    if (!line || !line.includes("waitCommand")) continue;
+    const entry = parseTranscriptLine(line);
+    if (entry === null || typeof entry.step_index !== "number" || !truncatedStepIndexes.has(entry.step_index) || isIgnoredTranscriptEntry(entry)) {
+      continue;
+    }
+    const taskId = taskIdFromTranscriptEntry(entry);
+    if (taskId !== null) {
+      ownedTaskIds.add(taskId);
+    }
+  }
+  return ownedTaskIds;
 }
 function formatTaskList(tasks) {
   return tasks.map((t) => t.name ? `${t.taskId} (${t.name})` : t.taskId).join(", ");
@@ -23124,12 +23259,23 @@ function createObserverForDir(stateDir) {
     if (workspaceRoots.length === 0) {
       return {};
     }
-    const activeTasks = listTasks().filter((task) => {
+    const candidateTasks = listTasks().filter((task) => {
       if (!isActiveTaskStatus(task.status)) {
         return false;
       }
       return workspaceRoots.some((root) => matchesTaskCwd(task, root));
     });
+    if (candidateTasks.length === 0) {
+      return {};
+    }
+    const inputConversationId = normalizeConversationId(input.conversationId);
+    let ownedFromTranscript = /* @__PURE__ */ new Set();
+    if (inputConversationId && candidateTasks.some((task) => !task.conversationId)) {
+      ownedFromTranscript = readConversationOwnedTaskIds(input.transcriptPath);
+    }
+    const activeTasks = inputConversationId ? candidateTasks.filter(
+      (task) => task.conversationId ? task.conversationId === inputConversationId : ownedFromTranscript.has(task.taskId)
+    ) : candidateTasks.filter((task) => !task.conversationId);
     if (activeTasks.length === 0) {
       return {};
     }
@@ -23450,7 +23596,7 @@ function compactTaskStatus(task) {
     commitsAhead: task.commitsAhead ?? null,
     diffStat: task.diffStat ?? null,
     durationMs: task.durationMs,
-    toolCount: task.stats?.toolCalls ?? task.recentTools.length,
+    toolCount: getTaskToolCount(task),
     ...lastTool !== void 0 ? { lastTool } : {},
     error: task.error,
     ...task.modelPolicy !== void 0 ? { modelPolicy: task.modelPolicy } : {},
@@ -23487,6 +23633,7 @@ var WorkerManager = class {
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
   async dispatch(params) {
     const requestedCwd = requireDirectory(params.cwd ?? process.cwd());
+    const conversationId = normalizeConversationId(params.conversationId);
     const { policy: modelPolicy, spawn: modelSpawn } = await resolveModelPolicyForDispatch({
       cwd: requestedCwd,
       tier: params.tier,
@@ -23531,6 +23678,7 @@ var WorkerManager = class {
         cwd: workerCwd,
         pid: client.pid,
         name: params.name,
+        ...conversationId ? { conversationId } : {},
         modelPolicy,
         ...allocation ? {
           workspaceCwd: requestedCwd,
@@ -23562,6 +23710,7 @@ var WorkerManager = class {
     return {
       taskId: snap.taskId,
       ...snap.name ? { name: snap.name } : {},
+      ...snap.conversationId ? { conversationId: snap.conversationId } : {},
       status: snap.status,
       disposition,
       cwd: snap.cwd,
@@ -23613,7 +23762,8 @@ var WorkerManager = class {
       }
       return this.enrichTaskStatus(task);
     }
-    const tasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
+    const conversationId = normalizeConversationId(params.conversationId);
+    const tasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd).filter((task) => !conversationId || task.conversationId === conversationId);
     const enriched = await Promise.all(tasks.map((task) => this.enrichTaskStatus(task)));
     return {
       tasks: params.verbose ? enriched : enriched.map(compactTaskStatus),
@@ -23715,7 +23865,8 @@ var WorkerManager = class {
         skipped: []
       };
     }
-    const persistedTasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
+    const conversationId = normalizeConversationId(params.conversationId);
+    const persistedTasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd).filter((task) => !conversationId || task.conversationId === conversationId);
     const cwdFilter = params.cwd ? path6.resolve(params.cwd) : null;
     const toClose = [];
     const skipped = [];
@@ -23723,6 +23874,9 @@ var WorkerManager = class {
     for (const worker of this.workers.values()) {
       const snapshot = worker.task.snapshot;
       if (cwdFilter && !matchesTaskCwd(snapshot, cwdFilter)) {
+        continue;
+      }
+      if (conversationId && snapshot.conversationId !== conversationId) {
         continue;
       }
       seenTaskIds.add(snapshot.taskId);
@@ -23746,6 +23900,14 @@ var WorkerManager = class {
     if (params.removeWorktree || params.deleteBranch) {
       for (const task of persistedTasks) {
         if (seenTaskIds.has(task.taskId)) continue;
+        if (isActiveTaskStatus(task.status) && !params.force) {
+          skipped.push({
+            taskId: task.taskId,
+            status: task.status,
+            reason: "Task is still active"
+          });
+          continue;
+        }
         const ref = extractWorktreeRef(task);
         if (!ref) continue;
         const hasArtifacts = fs5.existsSync(ref.worktreePath) || await this.worktrees.branchExists(ref.repoRoot, ref.branch);
@@ -24030,6 +24192,12 @@ function formatErrorResult(error2) {
     content: [{ type: "text", text: message }]
   };
 }
+function extractMetaConversationId(extra) {
+  if (typeof extra !== "object" || extra === null) return void 0;
+  const meta = extra._meta;
+  if (typeof meta !== "object" || meta === null) return void 0;
+  return normalizeConversationId(meta.conversationId);
+}
 function createAgyOrchestratesPiServer(manager = new WorkerManager()) {
   const server = new McpServer({
     name: "agy-orchestrates-pi",
@@ -24043,6 +24211,9 @@ function createAgyOrchestratesPiServer(manager = new WorkerManager()) {
         prompt: external_exports.string().min(1).describe("Coding task instructions for the Pi Worker."),
         cwd: external_exports.string().min(1).optional().describe("Working directory for the Pi Worker (defaults to current working directory)."),
         name: external_exports.string().min(1).optional().describe("Optional display name for the task."),
+        conversationId: external_exports.string().min(1).optional().describe(
+          "Optional Antigravity conversation ID that owns this task, used to isolate parallel conversations in the same project."
+        ),
         tier: external_exports.enum(MODEL_TIERS).optional().describe(
           'Optional workload tier for tiered Model Policies (defaults to "standard").'
         ),
@@ -24060,9 +24231,12 @@ function createAgyOrchestratesPiServer(manager = new WorkerManager()) {
         )
       }
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const result = await manager.dispatch(args);
+        const result = await manager.dispatch({
+          ...args,
+          conversationId: args.conversationId ?? extractMetaConversationId(extra)
+        });
         return formatJsonResult(result);
       } catch (error2) {
         return formatErrorResult(error2);
@@ -24118,6 +24292,9 @@ function createAgyOrchestratesPiServer(manager = new WorkerManager()) {
       inputSchema: {
         taskId: external_exports.string().min(1).optional().describe("Specific task ID to inspect. Omit to list tasks."),
         cwd: external_exports.string().min(1).optional().describe("Workspace directory filter when listing tasks."),
+        conversationId: external_exports.string().min(1).optional().describe(
+          "Optional Antigravity conversation ID filter when listing tasks."
+        ),
         verbose: external_exports.boolean().optional().describe(
           "When true, list tasks include full snapshots (recentTools, lastAssistantText); by default listings are compact summaries."
         )
@@ -24157,6 +24334,9 @@ function createAgyOrchestratesPiServer(manager = new WorkerManager()) {
       inputSchema: {
         taskId: external_exports.string().min(1).optional().describe("Specific task ID to clean up. Omit to clean up completed/idle tasks."),
         cwd: external_exports.string().min(1).optional().describe("Workspace directory filter when cleaning up multiple tasks."),
+        conversationId: external_exports.string().min(1).optional().describe(
+          "Optional Antigravity conversation ID filter when cleaning up multiple tasks."
+        ),
         force: external_exports.boolean().optional().describe(
           "When true, also abort/terminate active running tasks and force-remove dirty worktrees or unmerged branches."
         ),

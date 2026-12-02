@@ -1,5 +1,6 @@
 import { describe, it, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -31,6 +32,23 @@ function createFakePi(dir: string, scriptBody: string): string {
     { mode: 0o755 },
   );
   return filePath;
+}
+
+function initTempGitRepo(parentDir: string, name = "repo"): string {
+  const repoDir = path.join(parentDir, name);
+  fs.mkdirSync(repoDir, { recursive: true });
+  const run = (args: string[]) => {
+    const res = spawnSync("git", args, { cwd: repoDir, encoding: "utf8" });
+    assert.equal(res.status, 0, `git ${args.join(" ")} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+  run(["init", "-b", "main"]);
+  run(["config", "user.email", "test@example.com"]);
+  run(["config", "user.name", "Test User"]);
+  fs.writeFileSync(path.join(repoDir, "README.md"), "base\n", "utf8");
+  run(["add", "."]);
+  run(["commit", "-m", "Initial commit"]);
+  return repoDir;
 }
 
 async function startMcpHarness(
@@ -812,5 +830,188 @@ setInterval(() => {}, 1000);
       arguments: { taskId: staleTask.taskId, message: "still there?" },
     });
     assert.equal(sendToDead.isError, true);
+  });
+
+  it("scopes multi-task pi_cleanup to one conversation and leaves parallel conversations running", async () => {
+    const ctx = await startMcpHarness(`
+      let buf = "";
+      process.stdin.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        const lines = buf.split("\\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const cmd = JSON.parse(line);
+          if (cmd.type === "prompt") {
+            process.stdout.write(JSON.stringify({
+              id: cmd.id,
+              type: "response",
+              command: "prompt",
+              success: true,
+              data: { disposition: "started" }
+            }) + "\\n");
+            setTimeout(() => {
+              process.stdout.write(JSON.stringify({ type: "agent_settled", aborted: false }) + "\\n");
+            }, 20);
+          }
+        }
+      });
+    `);
+
+    const dispatch = async (conversationId?: string) =>
+      parseToolJson<{ taskId: string; pid: number; conversationId?: string }>(
+        await ctx.client.callTool({
+          name: "pi_dispatch",
+          arguments: {
+            prompt: "done",
+            cwd: ctx.tempDir,
+            ...(conversationId ? { conversationId } : {}),
+          },
+        }),
+      );
+
+    const taskA = await dispatch("conv-a");
+    const taskB = await dispatch("conv-b");
+    const taskUnowned = await dispatch();
+    assert.equal(taskA.conversationId, "conv-a");
+    assert.equal(taskB.conversationId, "conv-b");
+    assert.equal("conversationId" in taskUnowned, false);
+
+    for (const task of [taskA, taskB, taskUnowned]) {
+      await waitForStatus(ctx.client, task.taskId, (s) => s.status === "completed");
+    }
+
+    const cleanupRes = await ctx.client.callTool({
+      name: "pi_cleanup",
+      arguments: { cwd: ctx.tempDir, conversationId: "conv-a" },
+    });
+    assert.notEqual(cleanupRes.isError, true);
+    const cleanup = parseToolJson<{
+      cleaned: Array<{ taskId: string; exited: boolean }>;
+      skipped: Array<{ taskId: string }>;
+    }>(cleanupRes);
+    assert.deepEqual(cleanup.cleaned.map((entry) => entry.taskId), [taskA.taskId]);
+    assert.equal(cleanup.cleaned[0]?.exited, true);
+    assert.deepEqual(cleanup.skipped, []);
+
+    assert.throws(() => process.kill(taskA.pid, 0), { code: "ESRCH" });
+    assert.doesNotThrow(() => process.kill(taskB.pid, 0));
+    assert.doesNotThrow(() => process.kill(taskUnowned.pid, 0));
+  });
+
+  it("skips active unowned worktree tasks during artifact cleanup unless force is set", async () => {
+    const ctx = await startMcpHarness(`
+      let buf = "";
+      process.stdin.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        const lines = buf.split("\\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const cmd = JSON.parse(line);
+          if (cmd.type === "prompt") {
+            process.stdout.write(JSON.stringify({
+              id: cmd.id,
+              type: "response",
+              command: "prompt",
+              success: true,
+              data: { disposition: "handled" }
+            }) + "\\n");
+          }
+        }
+      });
+    `);
+
+    const repoDir = initTempGitRepo(ctx.tempDir);
+    const taskId = "task-active-wt";
+    const branch = `agy-orchestrates-pi/${taskId}`;
+    const worktreePath = path.join(ctx.stateDir, "worktrees", taskId);
+    fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
+    const worktreeAdd = spawnSync(
+      "git",
+      ["worktree", "add", "-b", branch, worktreePath, "HEAD"],
+      { cwd: repoDir, encoding: "utf8" },
+    );
+    assert.equal(worktreeAdd.status, 0, worktreeAdd.stderr);
+
+    const now = new Date().toISOString();
+    fs.writeFileSync(
+      path.join(ctx.stateDir, "tasks", `${taskId}.json`),
+      JSON.stringify({
+        taskId,
+        cwd: worktreePath,
+        workspaceCwd: repoDir,
+        repoRoot: repoDir,
+        worktreePath,
+        branch,
+        status: "running",
+        pid: null,
+        startedAt: now,
+        updatedAt: now,
+        seq: 1,
+        pendingUiRequest: null,
+        recentTools: [],
+        lastAssistantText: null,
+        error: null,
+        stats: null,
+      }),
+    );
+
+    type CleanupJson = {
+      cleaned: Array<{
+        taskId: string;
+        worktreeRemoved?: boolean;
+        branchDeleted?: boolean;
+      }>;
+      skipped: Array<{ taskId: string; status: string; reason: string }>;
+    };
+
+    const unforcedRes = await ctx.client.callTool({
+      name: "pi_cleanup",
+      arguments: { cwd: repoDir, removeWorktree: true, deleteBranch: true },
+    });
+    assert.notEqual(unforcedRes.isError, true);
+    const unforced = parseToolJson<CleanupJson>(unforcedRes);
+    assert.deepEqual(unforced.cleaned, []);
+    assert.deepEqual(unforced.skipped, [
+      { taskId, status: "running", reason: "Task is still active" },
+    ]);
+    assert.ok(fs.existsSync(worktreePath));
+    assert.equal(
+      spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).status,
+      0,
+    );
+
+    const forcedRes = await ctx.client.callTool({
+      name: "pi_cleanup",
+      arguments: {
+        cwd: repoDir,
+        removeWorktree: true,
+        deleteBranch: true,
+        force: true,
+      },
+    });
+    assert.notEqual(forcedRes.isError, true);
+    const forced = parseToolJson<CleanupJson>(forcedRes);
+    assert.deepEqual(forced.skipped, []);
+    assert.deepEqual(
+      forced.cleaned.map((entry) => ({
+        taskId: entry.taskId,
+        worktreeRemoved: entry.worktreeRemoved,
+        branchDeleted: entry.branchDeleted,
+      })),
+      [{ taskId, worktreeRemoved: true, branchDeleted: true }],
+    );
+    assert.equal(fs.existsSync(worktreePath), false);
+    assert.notEqual(
+      spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).status,
+      0,
+    );
   });
 });

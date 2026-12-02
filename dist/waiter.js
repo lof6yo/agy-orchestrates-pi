@@ -3,6 +3,11 @@ import path3 from "node:path";
 import { pathToFileURL } from "node:url";
 
 // src/core/task-lifecycle.ts
+function normalizeConversationId(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : void 0;
+}
 function isActiveTaskStatus(status) {
   return status === "running" || status === "needs_input";
 }
@@ -15,6 +20,9 @@ function taskDurationMs(snapshot, now = Date.now()) {
   const settledEnd = Date.parse(snapshot.updatedAt);
   const ended = isSettledTaskStatus(snapshot.status) && Number.isFinite(settledEnd) ? settledEnd : now;
   return Math.max(0, Math.round(ended - started));
+}
+function getTaskToolCount(snapshot) {
+  return snapshot.stats?.toolCalls ?? snapshot.toolCount ?? snapshot.recentTools.length;
 }
 
 // src/core/wakeup.ts
@@ -102,6 +110,13 @@ function parseWaitArgs(argv) {
       }
     } else if (arg === "--state-dir" && i + 1 < argv.length) {
       spec.stateDir = argv[++i];
+    } else if (arg === "--quiet") {
+      spec.quiet = true;
+    } else if (arg === "--heartbeat" && i + 1 < argv.length) {
+      const parsed = Number(argv[++i]);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        spec.heartbeatSec = parsed;
+      }
     } else if (arg === "--verbose") {
       spec.verbose = true;
     }
@@ -128,6 +143,129 @@ function collectWorkspaceRoots(input) {
     roots.add(path2.resolve(input.cwd.trim()));
   }
   return Array.from(roots);
+}
+var TRANSCRIPT_FULL_FILENAME = "transcript_full.jsonl";
+var IGNORED_TRANSCRIPT_ENTRY_TYPES = /* @__PURE__ */ new Set(["USER_INPUT", "PLANNER_RESPONSE"]);
+var TRANSCRIPT_METADATA_LINE = /^(?:Created At:|Completed At:)/;
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function shouldInspectTranscriptLine(line) {
+  return line.includes("waitCommand") || line.includes("truncated_fields");
+}
+function joinTranscriptTextBlocks(blocks) {
+  return blocks.map(
+    (block) => isPlainObject(block) && typeof block.text === "string" ? block.text : ""
+  ).filter((text) => text.length > 0).join("\n");
+}
+function transcriptEntryText(entry) {
+  if (typeof entry.content === "string") return entry.content;
+  if (Array.isArray(entry.content)) return joinTranscriptTextBlocks(entry.content);
+  if (typeof entry.output === "string") return entry.output;
+  if (typeof entry.result === "string") return entry.result;
+  return null;
+}
+function stripTranscriptResultMetadata(text) {
+  const lines = text.split(/\r?\n/);
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index].trim();
+    if (line.length === 0 || TRANSCRIPT_METADATA_LINE.test(line)) {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(index).join("\n").trim();
+}
+function taskIdFromTranscriptEntry(entry) {
+  const text = transcriptEntryText(entry);
+  if (text === null) return null;
+  const payload = stripTranscriptResultMetadata(text);
+  if (!payload.startsWith("{") || !payload.endsWith("}")) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+  const { taskId, waitCommand } = parsed;
+  if (typeof taskId !== "string" || taskId.length === 0 || typeof waitCommand !== "string" || !waitCommand.includes("--task") || !waitCommand.includes(taskId)) {
+    return null;
+  }
+  return taskId;
+}
+function parseTranscriptLine(line) {
+  try {
+    const parsed = JSON.parse(line);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function isIgnoredTranscriptEntry(entry) {
+  return typeof entry.type === "string" && IGNORED_TRANSCRIPT_ENTRY_TYPES.has(entry.type);
+}
+function readTranscriptLines(transcriptPath) {
+  try {
+    return fs.readFileSync(transcriptPath, "utf8").split(/\r?\n/);
+  } catch {
+    return null;
+  }
+}
+function readConversationOwnedTaskIds(transcriptPath) {
+  const ownedTaskIds = /* @__PURE__ */ new Set();
+  const targetPath = transcriptPath?.trim();
+  if (!targetPath) {
+    return ownedTaskIds;
+  }
+  const lines = readTranscriptLines(targetPath);
+  if (lines === null) {
+    return ownedTaskIds;
+  }
+  const truncatedStepIndexes = /* @__PURE__ */ new Set();
+  for (const line of lines) {
+    if (!line || !shouldInspectTranscriptLine(line)) continue;
+    const entry = parseTranscriptLine(line);
+    if (entry === null || isIgnoredTranscriptEntry(entry)) continue;
+    if (Array.isArray(entry.truncated_fields) && entry.truncated_fields.includes("content")) {
+      if (typeof entry.step_index === "number") {
+        truncatedStepIndexes.add(entry.step_index);
+      }
+      continue;
+    }
+    const taskId = taskIdFromTranscriptEntry(entry);
+    if (taskId !== null) {
+      ownedTaskIds.add(taskId);
+    }
+  }
+  if (truncatedStepIndexes.size === 0) {
+    return ownedTaskIds;
+  }
+  const fullTranscriptPath = path2.join(
+    path2.dirname(targetPath),
+    TRANSCRIPT_FULL_FILENAME
+  );
+  if (!fs.existsSync(fullTranscriptPath)) {
+    return ownedTaskIds;
+  }
+  const fullLines = readTranscriptLines(fullTranscriptPath);
+  if (fullLines === null) {
+    return ownedTaskIds;
+  }
+  for (const line of fullLines) {
+    if (!line || !line.includes("waitCommand")) continue;
+    const entry = parseTranscriptLine(line);
+    if (entry === null || typeof entry.step_index !== "number" || !truncatedStepIndexes.has(entry.step_index) || isIgnoredTranscriptEntry(entry)) {
+      continue;
+    }
+    const taskId = taskIdFromTranscriptEntry(entry);
+    if (taskId !== null) {
+      ownedTaskIds.add(taskId);
+    }
+  }
+  return ownedTaskIds;
 }
 function formatTaskList(tasks) {
   return tasks.map((t) => t.name ? `${t.taskId} (${t.name})` : t.taskId).join(", ");
@@ -304,12 +442,23 @@ function createObserverForDir(stateDir) {
     if (workspaceRoots.length === 0) {
       return {};
     }
-    const activeTasks = listTasks().filter((task) => {
+    const candidateTasks = listTasks().filter((task) => {
       if (!isActiveTaskStatus(task.status)) {
         return false;
       }
       return workspaceRoots.some((root) => matchesTaskCwd(task, root));
     });
+    if (candidateTasks.length === 0) {
+      return {};
+    }
+    const inputConversationId = normalizeConversationId(input.conversationId);
+    let ownedFromTranscript = /* @__PURE__ */ new Set();
+    if (inputConversationId && candidateTasks.some((task) => !task.conversationId)) {
+      ownedFromTranscript = readConversationOwnedTaskIds(input.transcriptPath);
+    }
+    const activeTasks = inputConversationId ? candidateTasks.filter(
+      (task) => task.conversationId ? task.conversationId === inputConversationId : ownedFromTranscript.has(task.taskId)
+    ) : candidateTasks.filter((task) => !task.conversationId);
     if (activeTasks.length === 0) {
       return {};
     }
@@ -370,6 +519,7 @@ function observeWakeup(options) {
 
 // src/entrypoints/waiter.ts
 var TRIGGERED_RECENT_TOOL_LIMIT = 5;
+var DEFAULT_PROGRESS_HEARTBEAT_MS = 3e4;
 function formatElapsed(ms) {
   const safeMs = Math.max(0, Math.round(ms));
   if (safeMs < 1e3) return `${safeMs}ms`;
@@ -435,10 +585,31 @@ function formatWaiterProgress(task, now = Date.now()) {
   const elapsed = formatElapsed(taskDurationMs(task, now));
   const lastTool = task.recentTools.at(-1)?.toolName;
   if (lastTool) {
-    const toolCount = task.stats?.toolCalls ?? task.recentTools.length;
+    const toolCount = getTaskToolCount(task);
     return `${label} ${task.status} \u2014 ${lastTool} (${toolCount} tools, ${elapsed})`;
   }
   return `${label} ${task.status} (${elapsed})`;
+}
+function createWaiterProgressTracker(options = {}) {
+  const heartbeatMs = options.heartbeatMs ?? DEFAULT_PROGRESS_HEARTBEAT_MS;
+  const quiet = options.quiet === true;
+  const lastEmitted = /* @__PURE__ */ new Map();
+  return (task, now = Date.now()) => {
+    if (quiet) return null;
+    const lastTool = task.recentTools.at(-1);
+    const key = [
+      task.status,
+      lastTool?.toolCallId ?? "",
+      lastTool?.toolName ?? "",
+      getTaskToolCount(task)
+    ].join("\0");
+    const prev = lastEmitted.get(task.taskId);
+    const semanticChange = prev === void 0 || prev.key !== key;
+    const heartbeatDue = heartbeatMs > 0 && prev !== void 0 && now - prev.emittedAt >= heartbeatMs;
+    if (!semanticChange && !heartbeatDue) return null;
+    lastEmitted.set(task.taskId, { key, emittedAt: now });
+    return formatWaiterProgress(task, now);
+  };
 }
 async function main() {
   const spec = parseWaitArgs(process.argv.slice(2));
@@ -449,13 +620,15 @@ async function main() {
   const controller = new AbortController();
   process.once("SIGINT", () => controller.abort(130));
   process.once("SIGTERM", () => controller.abort(143));
-  const lastProgress = /* @__PURE__ */ new Map();
+  const trackProgress = createWaiterProgressTracker({
+    quiet: spec.quiet,
+    heartbeatMs: spec.heartbeatSec !== void 0 ? Math.round(spec.heartbeatSec * 1e3) : DEFAULT_PROGRESS_HEARTBEAT_MS
+  });
   const onProgress = (tasks) => {
     const now = Date.now();
     for (const task of tasks) {
-      const line = formatWaiterProgress(task, now);
-      if (lastProgress.get(task.taskId) === line) continue;
-      lastProgress.set(task.taskId, line);
+      const line = trackProgress(task, now);
+      if (line === null) continue;
       process.stderr.write(`${line}
 `);
     }
@@ -490,6 +663,8 @@ if (isDirectExecution()) {
   void main();
 }
 export {
+  DEFAULT_PROGRESS_HEARTBEAT_MS,
+  createWaiterProgressTracker,
   formatElapsed,
   formatWaiterCliResult,
   formatWaiterProgress

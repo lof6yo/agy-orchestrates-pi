@@ -52,6 +52,8 @@ async function startMcpHarness(
       ...process.env,
       PI_BIN: fakePiPath,
       AGY_ORCHESTRATES_PI_STATE_DIR: stateDir,
+      // Keep spawn-argument assertions independent of any user-level Model Policy.
+      AGY_ORCHESTRATES_PI_MODEL_POLICY_FILE: path.join(tempDir, "model-policy.json"),
     },
   });
 
@@ -733,6 +735,101 @@ describe("MCP pi_dispatch and pi_status", () => {
     const staleStatus = parseToolJson<{ status: string; error: string | null }>(staleRes);
     assert.equal(staleStatus.status, "failed");
     assert.ok(staleStatus.error?.includes("99999999"));
+  });
+
+  it("persists conversationId on dispatch and filters pi_status listings by it", async () => {
+    const ctx = await startMcpHarness(`
+      let buf = "";
+      process.stdin.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        const lines = buf.split("\\n");
+        buf = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          const cmd = JSON.parse(line);
+          if (cmd.type === "prompt") {
+            process.stdout.write(JSON.stringify({
+              id: cmd.id,
+              type: "response",
+              command: "prompt",
+              success: true,
+              data: { disposition: "handled" }
+            }) + "\\n");
+          }
+        }
+      });
+    `);
+
+    type DispatchJson = { taskId: string; conversationId?: string; status: string };
+    const convA = parseToolJson<DispatchJson>(
+      await ctx.client.callTool({
+        name: "pi_dispatch",
+        arguments: { prompt: "/noop-a", cwd: ctx.tempDir, conversationId: "conv-a" },
+      }),
+    );
+    const convB = parseToolJson<DispatchJson>(
+      await ctx.client.callTool({
+        name: "pi_dispatch",
+        arguments: { prompt: "/noop-b", cwd: ctx.tempDir, conversationId: "conv-b" },
+      }),
+    );
+    const unowned = parseToolJson<DispatchJson>(
+      await ctx.client.callTool({
+        name: "pi_dispatch",
+        arguments: { prompt: "/noop-unowned", cwd: ctx.tempDir },
+      }),
+    );
+
+    assert.equal(convA.conversationId, "conv-a");
+    assert.equal(convB.conversationId, "conv-b");
+    assert.equal("conversationId" in unowned, false);
+
+    const persisted = JSON.parse(
+      fs.readFileSync(path.join(ctx.stateDir, "tasks", `${convA.taskId}.json`), "utf8"),
+    ) as { conversationId?: string };
+    assert.equal(persisted.conversationId, "conv-a");
+
+    type StatusList = { summary: string; tasks: Array<{ taskId: string }> };
+    const listA = parseToolJson<StatusList>(
+      await ctx.client.callTool({
+        name: "pi_status",
+        arguments: { cwd: ctx.tempDir, conversationId: "conv-a" },
+      }),
+    );
+    assert.match(listA.summary, /^1 task:/);
+    assert.deepEqual(listA.tasks.map((task) => task.taskId), [convA.taskId]);
+
+    const listB = parseToolJson<StatusList>(
+      await ctx.client.callTool({
+        name: "pi_status",
+        arguments: { cwd: ctx.tempDir, conversationId: "conv-b" },
+      }),
+    );
+    assert.deepEqual(listB.tasks.map((task) => task.taskId), [convB.taskId]);
+
+    const listAll = parseToolJson<StatusList>(
+      await ctx.client.callTool({ name: "pi_status", arguments: { cwd: ctx.tempDir } }),
+    );
+    assert.equal(listAll.tasks.length, 3);
+
+    const listMissing = parseToolJson<StatusList>(
+      await ctx.client.callTool({
+        name: "pi_status",
+        arguments: { cwd: ctx.tempDir, conversationId: "conv-missing" },
+      }),
+    );
+    assert.deepEqual(listMissing.tasks, []);
+    assert.equal(listMissing.summary, "No tasks found.");
+
+    // Request `_meta` conversation ownership is forwarded when the argument is omitted.
+    const metadataTask = parseToolJson<DispatchJson>(
+      await ctx.client.callTool({
+        name: "pi_dispatch",
+        arguments: { prompt: "/noop-meta", cwd: ctx.tempDir },
+        _meta: { conversationId: "conv-meta" },
+      }),
+    );
+    assert.equal(metadataTask.conversationId, "conv-meta");
   });
 
   it("runs cleanly from the bundled dist/mcp-server.js artifact", async () => {

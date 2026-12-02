@@ -7,6 +7,7 @@ import { isSameOrSubpath } from "./paths.ts";
 import {
   isActiveTaskStatus,
   isSettledTaskStatus,
+  normalizeConversationId,
   type TaskSnapshot,
   type TaskStatus,
 } from "./task-lifecycle.ts";
@@ -18,6 +19,10 @@ export interface WaitSpec {
   timeoutSec?: number;
   stateDir?: string;
   verbose?: boolean;
+  /** Suppress stderr progress lines entirely; only stdout JSON is emitted. */
+  quiet?: boolean;
+  /** Idle progress heartbeat interval in seconds; `0` disables periodic heartbeats. */
+  heartbeatSec?: number;
 }
 
 export interface WaiterResult {
@@ -45,6 +50,7 @@ export class WakeupAbortError extends Error {
 
 export interface StopHookInput {
   conversationId?: string;
+  transcriptPath?: string;
   workspacePaths?: string[];
   cwd?: string;
   terminationReason?: string;
@@ -195,6 +201,13 @@ export function parseWaitArgs(argv: readonly string[]): WaitSpec {
       }
     } else if (arg === "--state-dir" && i + 1 < argv.length) {
       spec.stateDir = argv[++i];
+    } else if (arg === "--quiet") {
+      spec.quiet = true;
+    } else if (arg === "--heartbeat" && i + 1 < argv.length) {
+      const parsed = Number(argv[++i]);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        spec.heartbeatSec = parsed;
+      }
     } else if (arg === "--verbose") {
       spec.verbose = true;
     }
@@ -272,6 +285,186 @@ function collectWorkspaceRoots(input: StopHookInput): string[] {
     roots.add(path.resolve(input.cwd.trim()));
   }
   return Array.from(roots);
+}
+
+const TRANSCRIPT_FULL_FILENAME = "transcript_full.jsonl";
+const IGNORED_TRANSCRIPT_ENTRY_TYPES = new Set(["USER_INPUT", "PLANNER_RESPONSE"]);
+const TRANSCRIPT_METADATA_LINE = /^(?:Created At:|Completed At:)/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Fast pre-filter so unrelated transcript lines are never JSON-parsed. */
+function shouldInspectTranscriptLine(line: string): boolean {
+  return line.includes("waitCommand") || line.includes("truncated_fields");
+}
+
+/** Join string text blocks from an array-style tool output payload. */
+function joinTranscriptTextBlocks(blocks: readonly unknown[]): string {
+  return blocks
+    .map((block) =>
+      isPlainObject(block) && typeof block.text === "string" ? block.text : "",
+    )
+    .filter((text) => text.length > 0)
+    .join("\n");
+}
+
+/** Return the text payload for a tool-output transcript entry, if any. */
+function transcriptEntryText(entry: Record<string, unknown>): string | null {
+  if (typeof entry.content === "string") return entry.content;
+  if (Array.isArray(entry.content)) return joinTranscriptTextBlocks(entry.content);
+  if (typeof entry.output === "string") return entry.output;
+  if (typeof entry.result === "string") return entry.result;
+  return null;
+}
+
+/** Strip leading `Created At:` / `Completed At:` metadata lines and blank lines. */
+function stripTranscriptResultMetadata(text: string): string {
+  const lines = text.split(/\r?\n/);
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index]!.trim();
+    if (line.length === 0 || TRANSCRIPT_METADATA_LINE.test(line)) {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(index).join("\n").trim();
+}
+
+/**
+ * Extract the task ID claimed by a `pi_dispatch` / `pi_send` / `pi_respond`
+ * tool result, returning null for unrelated outputs (status, file reads, snapshots).
+ */
+function taskIdFromTranscriptEntry(entry: Record<string, unknown>): string | null {
+  const text = transcriptEntryText(entry);
+  if (text === null) return null;
+
+  const payload = stripTranscriptResultMetadata(text);
+  if (!payload.startsWith("{") || !payload.endsWith("}")) return null;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+
+  const { taskId, waitCommand } = parsed;
+  if (
+    typeof taskId !== "string" ||
+    taskId.length === 0 ||
+    typeof waitCommand !== "string" ||
+    !waitCommand.includes("--task") ||
+    !waitCommand.includes(taskId)
+  ) {
+    return null;
+  }
+  return taskId;
+}
+
+/** Parse one JSONL transcript line, ignoring malformed or non-object entries. */
+function parseTranscriptLine(line: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(line);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isIgnoredTranscriptEntry(entry: Record<string, unknown>): boolean {
+  return (
+    typeof entry.type === "string" &&
+    IGNORED_TRANSCRIPT_ENTRY_TYPES.has(entry.type)
+  );
+}
+
+function readTranscriptLines(transcriptPath: string): string[] | null {
+  try {
+    return fs.readFileSync(transcriptPath, "utf8").split(/\r?\n/);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Read-only scan of an Antigravity conversation transcript for task IDs that the
+ * conversation claimed through `pi_dispatch`, `pi_send`, or `pi_respond` results.
+ * Fails closed to an empty set for missing, blank, unreadable, or malformed transcripts.
+ */
+export function readConversationOwnedTaskIds(transcriptPath?: string): Set<string> {
+  const ownedTaskIds = new Set<string>();
+  const targetPath = transcriptPath?.trim();
+  if (!targetPath) {
+    return ownedTaskIds;
+  }
+
+  const lines = readTranscriptLines(targetPath);
+  if (lines === null) {
+    return ownedTaskIds;
+  }
+
+  const truncatedStepIndexes = new Set<number>();
+
+  for (const line of lines) {
+    if (!line || !shouldInspectTranscriptLine(line)) continue;
+    const entry = parseTranscriptLine(line);
+    if (entry === null || isIgnoredTranscriptEntry(entry)) continue;
+
+    if (
+      Array.isArray(entry.truncated_fields) &&
+      entry.truncated_fields.includes("content")
+    ) {
+      if (typeof entry.step_index === "number") {
+        truncatedStepIndexes.add(entry.step_index);
+      }
+      continue;
+    }
+
+    const taskId = taskIdFromTranscriptEntry(entry);
+    if (taskId !== null) {
+      ownedTaskIds.add(taskId);
+    }
+  }
+
+  if (truncatedStepIndexes.size === 0) {
+    return ownedTaskIds;
+  }
+
+  const fullTranscriptPath = path.join(
+    path.dirname(targetPath),
+    TRANSCRIPT_FULL_FILENAME,
+  );
+  if (!fs.existsSync(fullTranscriptPath)) {
+    return ownedTaskIds;
+  }
+  const fullLines = readTranscriptLines(fullTranscriptPath);
+  if (fullLines === null) {
+    return ownedTaskIds;
+  }
+
+  for (const line of fullLines) {
+    if (!line || !line.includes("waitCommand")) continue;
+    const entry = parseTranscriptLine(line);
+    if (
+      entry === null ||
+      typeof entry.step_index !== "number" ||
+      !truncatedStepIndexes.has(entry.step_index) ||
+      isIgnoredTranscriptEntry(entry)
+    ) {
+      continue;
+    }
+    const taskId = taskIdFromTranscriptEntry(entry);
+    if (taskId !== null) {
+      ownedTaskIds.add(taskId);
+    }
+  }
+
+  return ownedTaskIds;
 }
 
 function formatTaskList(tasks: readonly TaskSnapshot[]): string {
@@ -486,12 +679,33 @@ function createObserverForDir(stateDir: string): WakeupObserver {
       return {};
     }
 
-    const activeTasks = listTasks().filter((task) => {
+    const candidateTasks = listTasks().filter((task) => {
       if (!isActiveTaskStatus(task.status)) {
         return false;
       }
       return workspaceRoots.some((root) => matchesTaskCwd(task, root));
     });
+
+    if (candidateTasks.length === 0) {
+      return {};
+    }
+
+    const inputConversationId = normalizeConversationId(input.conversationId);
+    let ownedFromTranscript: ReadonlySet<string> = new Set<string>();
+    if (
+      inputConversationId &&
+      candidateTasks.some((task) => !task.conversationId)
+    ) {
+      ownedFromTranscript = readConversationOwnedTaskIds(input.transcriptPath);
+    }
+
+    const activeTasks = inputConversationId
+      ? candidateTasks.filter((task) =>
+          task.conversationId
+            ? task.conversationId === inputConversationId
+            : ownedFromTranscript.has(task.taskId),
+        )
+      : candidateTasks.filter((task) => !task.conversationId);
 
     if (activeTasks.length === 0) {
       return {};

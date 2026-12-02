@@ -12,6 +12,11 @@ function isSameOrSubpath(candidatePath, rootPath) {
 }
 
 // src/core/task-lifecycle.ts
+function normalizeConversationId(value) {
+  if (typeof value !== "string") return void 0;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : void 0;
+}
 function isActiveTaskStatus(status) {
   return status === "running" || status === "needs_input";
 }
@@ -87,6 +92,129 @@ function collectWorkspaceRoots(input) {
     roots.add(path2.resolve(input.cwd.trim()));
   }
   return Array.from(roots);
+}
+var TRANSCRIPT_FULL_FILENAME = "transcript_full.jsonl";
+var IGNORED_TRANSCRIPT_ENTRY_TYPES = /* @__PURE__ */ new Set(["USER_INPUT", "PLANNER_RESPONSE"]);
+var TRANSCRIPT_METADATA_LINE = /^(?:Created At:|Completed At:)/;
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function shouldInspectTranscriptLine(line) {
+  return line.includes("waitCommand") || line.includes("truncated_fields");
+}
+function joinTranscriptTextBlocks(blocks) {
+  return blocks.map(
+    (block) => isPlainObject(block) && typeof block.text === "string" ? block.text : ""
+  ).filter((text) => text.length > 0).join("\n");
+}
+function transcriptEntryText(entry) {
+  if (typeof entry.content === "string") return entry.content;
+  if (Array.isArray(entry.content)) return joinTranscriptTextBlocks(entry.content);
+  if (typeof entry.output === "string") return entry.output;
+  if (typeof entry.result === "string") return entry.result;
+  return null;
+}
+function stripTranscriptResultMetadata(text) {
+  const lines = text.split(/\r?\n/);
+  let index = 0;
+  while (index < lines.length) {
+    const line = lines[index].trim();
+    if (line.length === 0 || TRANSCRIPT_METADATA_LINE.test(line)) {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  return lines.slice(index).join("\n").trim();
+}
+function taskIdFromTranscriptEntry(entry) {
+  const text = transcriptEntryText(entry);
+  if (text === null) return null;
+  const payload = stripTranscriptResultMetadata(text);
+  if (!payload.startsWith("{") || !payload.endsWith("}")) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(payload);
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+  const { taskId, waitCommand } = parsed;
+  if (typeof taskId !== "string" || taskId.length === 0 || typeof waitCommand !== "string" || !waitCommand.includes("--task") || !waitCommand.includes(taskId)) {
+    return null;
+  }
+  return taskId;
+}
+function parseTranscriptLine(line) {
+  try {
+    const parsed = JSON.parse(line);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+function isIgnoredTranscriptEntry(entry) {
+  return typeof entry.type === "string" && IGNORED_TRANSCRIPT_ENTRY_TYPES.has(entry.type);
+}
+function readTranscriptLines(transcriptPath) {
+  try {
+    return fs.readFileSync(transcriptPath, "utf8").split(/\r?\n/);
+  } catch {
+    return null;
+  }
+}
+function readConversationOwnedTaskIds(transcriptPath) {
+  const ownedTaskIds = /* @__PURE__ */ new Set();
+  const targetPath = transcriptPath?.trim();
+  if (!targetPath) {
+    return ownedTaskIds;
+  }
+  const lines = readTranscriptLines(targetPath);
+  if (lines === null) {
+    return ownedTaskIds;
+  }
+  const truncatedStepIndexes = /* @__PURE__ */ new Set();
+  for (const line of lines) {
+    if (!line || !shouldInspectTranscriptLine(line)) continue;
+    const entry = parseTranscriptLine(line);
+    if (entry === null || isIgnoredTranscriptEntry(entry)) continue;
+    if (Array.isArray(entry.truncated_fields) && entry.truncated_fields.includes("content")) {
+      if (typeof entry.step_index === "number") {
+        truncatedStepIndexes.add(entry.step_index);
+      }
+      continue;
+    }
+    const taskId = taskIdFromTranscriptEntry(entry);
+    if (taskId !== null) {
+      ownedTaskIds.add(taskId);
+    }
+  }
+  if (truncatedStepIndexes.size === 0) {
+    return ownedTaskIds;
+  }
+  const fullTranscriptPath = path2.join(
+    path2.dirname(targetPath),
+    TRANSCRIPT_FULL_FILENAME
+  );
+  if (!fs.existsSync(fullTranscriptPath)) {
+    return ownedTaskIds;
+  }
+  const fullLines = readTranscriptLines(fullTranscriptPath);
+  if (fullLines === null) {
+    return ownedTaskIds;
+  }
+  for (const line of fullLines) {
+    if (!line || !line.includes("waitCommand")) continue;
+    const entry = parseTranscriptLine(line);
+    if (entry === null || typeof entry.step_index !== "number" || !truncatedStepIndexes.has(entry.step_index) || isIgnoredTranscriptEntry(entry)) {
+      continue;
+    }
+    const taskId = taskIdFromTranscriptEntry(entry);
+    if (taskId !== null) {
+      ownedTaskIds.add(taskId);
+    }
+  }
+  return ownedTaskIds;
 }
 function formatTaskList(tasks) {
   return tasks.map((t) => t.name ? `${t.taskId} (${t.name})` : t.taskId).join(", ");
@@ -263,12 +391,23 @@ function createObserverForDir(stateDir) {
     if (workspaceRoots.length === 0) {
       return {};
     }
-    const activeTasks = listTasks().filter((task) => {
+    const candidateTasks = listTasks().filter((task) => {
       if (!isActiveTaskStatus(task.status)) {
         return false;
       }
       return workspaceRoots.some((root) => matchesTaskCwd(task, root));
     });
+    if (candidateTasks.length === 0) {
+      return {};
+    }
+    const inputConversationId = normalizeConversationId(input.conversationId);
+    let ownedFromTranscript = /* @__PURE__ */ new Set();
+    if (inputConversationId && candidateTasks.some((task) => !task.conversationId)) {
+      ownedFromTranscript = readConversationOwnedTaskIds(input.transcriptPath);
+    }
+    const activeTasks = inputConversationId ? candidateTasks.filter(
+      (task) => task.conversationId ? task.conversationId === inputConversationId : ownedFromTranscript.has(task.taskId)
+    ) : candidateTasks.filter((task) => !task.conversationId);
     if (activeTasks.length === 0) {
       return {};
     }

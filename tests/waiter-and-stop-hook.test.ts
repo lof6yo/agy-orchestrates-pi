@@ -7,6 +7,7 @@ import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { initTask, stepTask } from "../src/core/task-lifecycle.ts";
+import { createWaiterProgressTracker, DEFAULT_PROGRESS_HEARTBEAT_MS, formatWaiterProgress } from "../src/entrypoints/waiter.ts";
 import { observeWakeup, openWakeupWriter } from "../src/core/wakeup.ts";
 import { evaluatePreToolGuardrail } from "../src/entrypoints/pre-tool-guardrail.ts";
 
@@ -187,6 +188,75 @@ process.stdin.on("data", (chunk) => {
     );
   });
 
+  it("throttles waiter progress lines to semantic changes and coarse heartbeats", () => {
+    const startedAt = "2026-01-01T00:00:00.000Z";
+    const t0 = Date.parse(startedAt);
+    assert.equal(DEFAULT_PROGRESS_HEARTBEAT_MS, 30_000);
+
+    let state = initTask({ taskId: "task-track", name: "track", cwd: "/repo", pid: 99, now: startedAt });
+    state = stepTask(state, {
+      kind: "rpc_event",
+      event: { type: "tool_execution_start", toolCallId: "call-1", toolName: "read" },
+      now: startedAt,
+    }).state;
+
+    const track = createWaiterProgressTracker();
+
+    // First sighting always emits.
+    assert.equal(track(state.snapshot, t0), "[task-track · track] running — read (1 tools, 0ms)");
+
+    // Streaming text deltas bump seq but not the semantic key.
+    state = stepTask(state, {
+      kind: "rpc_event",
+      event: {
+        type: "message_update",
+        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "hi" },
+      },
+    }).state;
+    assert.equal(track(state.snapshot, t0 + 1_000), null);
+
+    // tool_execution_end without a new tool start stays quiet too.
+    state = stepTask(state, {
+      kind: "rpc_event",
+      event: { type: "tool_execution_end", toolCallId: "call-1", toolName: "read", isError: false },
+    }).state;
+    assert.equal(track(state.snapshot, t0 + 2_000), null);
+
+    // A new tool start emits immediately.
+    state = stepTask(state, {
+      kind: "rpc_event",
+      event: { type: "tool_execution_start", toolCallId: "call-2", toolName: "bash" },
+    }).state;
+    assert.equal(track(state.snapshot, t0 + 3_000), "[task-track · track] running — bash (2 tools, 3s)");
+
+    // Idle windows below the heartbeat threshold stay quiet; reaching it emits one heartbeat.
+    assert.equal(track(state.snapshot, t0 + 3_000 + DEFAULT_PROGRESS_HEARTBEAT_MS - 1), null);
+    assert.equal(
+      track(state.snapshot, t0 + 3_000 + DEFAULT_PROGRESS_HEARTBEAT_MS),
+      "[task-track · track] running — bash (2 tools, 33s)",
+    );
+
+    // heartbeatMs: 0 keeps semantic changes but disables periodic heartbeats.
+    const noHeartbeat = createWaiterProgressTracker({ heartbeatMs: 0 });
+    assert.ok(noHeartbeat(state.snapshot, t0));
+    assert.equal(noHeartbeat(state.snapshot, t0 + 60_000), null);
+
+    // quiet: true always suppresses stderr progress.
+    const quiet = createWaiterProgressTracker({ quiet: true });
+    assert.equal(quiet(state.snapshot, t0), null);
+    assert.equal(quiet(state.snapshot, t0 + 60_000), null);
+
+    // The rendered line uses the live toolCount, not the capped recentTools buffer.
+    for (let i = 3; i <= 25; i++) {
+      state = stepTask(state, {
+        kind: "rpc_event",
+        event: { type: "tool_execution_start", toolCallId: `call-${i}`, toolName: "read" },
+      }).state;
+    }
+    assert.equal(state.snapshot.recentTools.length, 20);
+    assert.match(formatWaiterProgress(state.snapshot, t0), /\(25 tools, 0ms\)$/);
+  });
+
   it("streams stderr progress and compact stdout JSON, with --verbose preserving full snapshots", async () => {
     const tempDir = makeTempDir();
     const stateDir = path.join(tempDir, "state");
@@ -293,6 +363,122 @@ process.stdin.on("data", (chunk) => {
     assert.equal(verbose.triggered[0]?.recentTools.length, 8);
   });
 
+  it("coalesces stderr progress across seq bumps and honors --quiet", async () => {
+    const tempDir = makeTempDir();
+    const stateDir = path.join(tempDir, "state");
+    const wsDir = path.join(tempDir, "ws");
+    fs.mkdirSync(wsDir);
+
+    const writer = openWakeupWriter({ stateDir });
+    const waiterScript = path.resolve("src/entrypoints/waiter.ts");
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const runWaiter = (
+      taskId: string,
+      extraArgs: string[] = [],
+    ): Promise<{ code: number | null; stdout: string; stderr: string }> =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            waiterScript,
+            "--state-dir",
+            stateDir,
+            "--cwd",
+            wsDir,
+            "--task",
+            taskId,
+            "--timeout",
+            "5",
+            ...extraArgs,
+          ],
+          { stdio: ["ignore", "pipe", "pipe"] },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (data) => (stdout += data.toString("utf8")));
+        child.stderr.on("data", (data) => (stderr += data.toString("utf8")));
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      });
+
+    let state = initTask({ taskId: "task-no-flood", name: "no-flood", cwd: wsDir, pid: 4242 });
+    state = stepTask(state, {
+      kind: "rpc_event",
+      event: { type: "tool_execution_start", toolCallId: "call-a", toolName: "read" },
+    }).state;
+    writer.writeTask(state.snapshot);
+
+    const pending = runWaiter("task-no-flood");
+    await sleep(100);
+
+    // Stream text deltas (each bumps seq) for well over a second without a new tool.
+    for (let i = 0; i < 4; i++) {
+      state = stepTask(state, {
+        kind: "rpc_event",
+        event: {
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: `chunk-${i} ` },
+        },
+      }).state;
+      writer.writeTask(state.snapshot);
+      await sleep(400);
+    }
+
+    writer.writeTask(
+      stepTask(state, {
+        kind: "rpc_event",
+        event: { type: "agent_settled", aborted: false },
+      }).state.snapshot,
+    );
+    const settledRun = await pending;
+
+    assert.equal(settledRun.code, 0, settledRun.stderr);
+    const progressLines = settledRun.stderr.split("\n").filter((line) => line.length > 0);
+    assert.equal(
+      progressLines.filter((line) => line.includes("running — read")).length,
+      1,
+      `expected one running progress line, got:\n${settledRun.stderr}`,
+    );
+    const compact = JSON.parse(settledRun.stdout) as { status: string; summary?: string };
+    assert.equal(compact.status, "settled");
+    assert.match(compact.summary ?? "", /task-no-flood \(no-flood\) completed after/);
+
+    // --quiet: empty stderr while compact JSON still lands on stdout.
+    let quietState = initTask({ taskId: "task-quiet", name: "quiet", cwd: wsDir, pid: 4243 });
+    quietState = stepTask(quietState, {
+      kind: "rpc_event",
+      event: { type: "tool_execution_start", toolCallId: "call-q", toolName: "bash" },
+    }).state;
+    writer.writeTask(quietState.snapshot);
+
+    const quietPending = runWaiter("task-quiet", ["--quiet"]);
+    await sleep(100);
+    for (let i = 0; i < 2; i++) {
+      quietState = stepTask(quietState, {
+        kind: "rpc_event",
+        event: {
+          type: "message_update",
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: `q-${i} ` },
+        },
+      }).state;
+      writer.writeTask(quietState.snapshot);
+      await sleep(400);
+    }
+    writer.writeTask(
+      stepTask(quietState, {
+        kind: "rpc_event",
+        event: { type: "agent_settled", aborted: false },
+      }).state.snapshot,
+    );
+    const quietRun = await quietPending;
+
+    assert.equal(quietRun.code, 0, quietRun.stderr);
+    assert.equal(quietRun.stderr, "");
+    const quietCompact = JSON.parse(quietRun.stdout) as { status: string; summary?: string };
+    assert.equal(quietCompact.status, "settled");
+    assert.match(quietCompact.summary ?? "", /task-quiet \(quiet\) completed after/);
+  });
+
   it("uses bullet notices for multiple Stop hook tasks and a concise guardrail ask prompt", async () => {
     const tempDir = makeTempDir();
     const wsDir = path.join(tempDir, "ws");
@@ -363,5 +549,133 @@ process.stdin.on("data", (chunk) => {
     for (const token of ["pi_dispatch", "AGY_ORCHESTRATES_PI_GUARDRAIL", "guardrail.json"]) {
       assert.ok(deny.reason?.includes(token), `deny reason should include ${token}`);
     }
+  });
+
+  it("isolates Stop hook decisions per conversation using transcript ownership", () => {
+    const tempDir = makeTempDir();
+    const stateDir = path.join(tempDir, "state");
+    const wsDir = path.join(tempDir, "ws");
+    fs.mkdirSync(wsDir);
+
+    const writer = openWakeupWriter({ stateDir });
+    writer.writeTask(initTask({ taskId: "task-conv-a", cwd: wsDir, pid: 12345 }).snapshot);
+    writer.writeTask(
+      initTask({
+        taskId: "task-bound",
+        cwd: wsDir,
+        pid: 12346,
+        conversationId: "conv-a",
+      }).snapshot,
+    );
+
+    const convADir = path.join(tempDir, "conv-a");
+    const convBDir = path.join(tempDir, "conv-b");
+    fs.mkdirSync(convADir);
+    fs.mkdirSync(convBDir);
+
+    const dispatchContent = [
+      "Created At: 2026-01-01T00:00:00.000Z",
+      "Completed At: 2026-01-01T00:00:01.000Z",
+      JSON.stringify({
+        taskId: "task-conv-a",
+        status: "running",
+        waitCommand: `node wait.mjs --cwd "${wsDir}" --task "task-conv-a"`,
+      }),
+    ].join("\n");
+    fs.writeFileSync(
+      path.join(convADir, "transcript.jsonl"),
+      `${JSON.stringify({
+        step_index: 1,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        content: dispatchContent,
+      })}\n`,
+    );
+    fs.writeFileSync(
+      path.join(convBDir, "transcript.jsonl"),
+      `${[
+        JSON.stringify({
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          content: "Check task-conv-a; node wait.mjs --task task-conv-a",
+        }),
+        JSON.stringify({
+          step_index: 1,
+          source: "MODEL",
+          type: "GENERIC",
+          status: "DONE",
+          content: [
+            "Created At: 2026-01-01T00:00:02.000Z",
+            "Completed At: 2026-01-01T00:00:03.000Z",
+            JSON.stringify({ tasks: [{ taskId: "task-conv-a", status: "running" }] }),
+          ].join("\n"),
+        }),
+      ].join("\n")}\n`,
+    );
+
+    const runHook = (input: Record<string, unknown>) => {
+      const res = spawnSync(process.execPath, [path.resolve("dist/stop-hook.js")], {
+        input: JSON.stringify(input),
+        encoding: "utf8",
+        env: { ...process.env, AGY_ORCHESTRATES_PI_STATE_DIR: stateDir },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      return JSON.parse(res.stdout) as { decision?: string; reason?: string };
+    };
+
+    const convADecision = runHook({
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: true,
+      cwd: wsDir,
+      workspacePaths: [wsDir],
+      conversationId: "conv-a",
+      transcriptPath: path.join(convADir, "transcript.jsonl"),
+    });
+    assert.equal(convADecision.decision, "continue");
+    assert.match(convADecision.reason ?? "", /task-conv-a/);
+    assert.match(convADecision.reason ?? "", /task-bound/);
+
+    const convBDecision = runHook({
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: true,
+      cwd: wsDir,
+      workspacePaths: [wsDir],
+      conversationId: "conv-b",
+      transcriptPath: path.join(convBDir, "transcript.jsonl"),
+    });
+    assert.deepEqual(convBDecision, {});
+
+    // Unidentified legacy payloads ignore explicitly conversation-bound tasks.
+    writer.writeTask(
+      stepTask(initTask({ taskId: "task-conv-a", cwd: wsDir, pid: 12345 }), {
+        kind: "rpc_event",
+        event: { type: "agent_settled", aborted: false },
+      }).state.snapshot,
+    );
+    assert.deepEqual(
+      runHook({
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        cwd: wsDir,
+        workspacePaths: [wsDir],
+      }),
+      {},
+    );
+
+    // A missing transcript for an unbound task fails closed rather than leaking ownership.
+    writer.writeTask(initTask({ taskId: "task-unowned", cwd: wsDir, pid: 12347 }).snapshot);
+    assert.deepEqual(
+      runHook({
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        cwd: wsDir,
+        workspacePaths: [wsDir],
+        conversationId: "conv-missing",
+        transcriptPath: path.join(tempDir, "missing", "transcript.jsonl"),
+      }),
+      {},
+    );
   });
 });

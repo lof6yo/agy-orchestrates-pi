@@ -21,8 +21,10 @@ import {
   type ResolvedModelPolicy,
 } from "./model-policy.ts";
 import {
+  getTaskToolCount,
   initTask,
   isActiveTaskStatus,
+  normalizeConversationId,
   stepTask,
   taskDurationMs,
   type SendMode,
@@ -47,6 +49,7 @@ export interface DispatchParams {
   prompt: string;
   cwd?: string;
   name?: string;
+  conversationId?: string;
   tier?: ModelTier;
   usePiDefault?: boolean;
   model?: string;
@@ -61,6 +64,7 @@ export interface DispatchParams {
 export interface DispatchResult {
   taskId: string;
   name?: string;
+  conversationId?: string;
   status: TaskSnapshot["status"];
   disposition: PromptDisposition;
   cwd: string;
@@ -140,7 +144,7 @@ function compactTaskStatus(task: TaskStatusResult): CompactTaskStatus {
     commitsAhead: task.commitsAhead ?? null,
     diffStat: task.diffStat ?? null,
     durationMs: task.durationMs,
-    toolCount: task.stats?.toolCalls ?? task.recentTools.length,
+    toolCount: getTaskToolCount(task),
     ...(lastTool !== undefined ? { lastTool } : {}),
     error: task.error,
     ...(task.modelPolicy !== undefined ? { modelPolicy: task.modelPolicy } : {}),
@@ -199,6 +203,7 @@ export interface AbortResult {
 export interface CleanupParams {
   taskId?: string;
   cwd?: string;
+  conversationId?: string;
   force?: boolean;
   removeWorktree?: boolean;
   deleteBranch?: boolean;
@@ -276,6 +281,7 @@ export class WorkerManager {
   /** Dispatch a new Delegation Task to a fresh Pi Worker and return immediately. */
   async dispatch(params: DispatchParams): Promise<DispatchResult> {
     const requestedCwd = requireDirectory(params.cwd ?? process.cwd());
+    const conversationId = normalizeConversationId(params.conversationId);
 
     // Resolve the Model Policy before allocating a worktree so a corrupt policy
     // file fails fast without leaving an orphan worktree or branch behind.
@@ -327,6 +333,7 @@ export class WorkerManager {
         cwd: workerCwd,
         pid: client.pid,
         name: params.name,
+        ...(conversationId ? { conversationId } : {}),
         modelPolicy,
         ...(allocation
           ? {
@@ -367,6 +374,7 @@ export class WorkerManager {
     return {
       taskId: snap.taskId,
       ...(snap.name ? { name: snap.name } : {}),
+      ...(snap.conversationId ? { conversationId: snap.conversationId } : {}),
       status: snap.status,
       disposition,
       cwd: snap.cwd,
@@ -423,6 +431,7 @@ export class WorkerManager {
     taskId?: string;
     cwd?: string;
     verbose?: boolean;
+    conversationId?: string;
   }): Promise<TaskStatusResult | TaskStatusListResult> {
     const ownedTaskIds = new Set(this.workers.keys());
     if (params.taskId) {
@@ -432,7 +441,10 @@ export class WorkerManager {
       }
       return this.enrichTaskStatus(task);
     }
-    const tasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
+    const conversationId = normalizeConversationId(params.conversationId);
+    const tasks = this.store
+      .reconcileUnownedTasks(ownedTaskIds, params.cwd)
+      .filter((task) => !conversationId || task.conversationId === conversationId);
     const enriched = await Promise.all(tasks.map((task) => this.enrichTaskStatus(task)));
     return {
       tasks: params.verbose ? enriched : enriched.map(compactTaskStatus),
@@ -550,7 +562,10 @@ export class WorkerManager {
       };
     }
 
-    const persistedTasks = this.store.reconcileUnownedTasks(ownedTaskIds, params.cwd);
+    const conversationId = normalizeConversationId(params.conversationId);
+    const persistedTasks = this.store
+      .reconcileUnownedTasks(ownedTaskIds, params.cwd)
+      .filter((task) => !conversationId || task.conversationId === conversationId);
     const cwdFilter = params.cwd ? path.resolve(params.cwd) : null;
     const toClose: ManagedWorker[] = [];
     const skipped: CleanupResult["skipped"] = [];
@@ -559,6 +574,9 @@ export class WorkerManager {
     for (const worker of this.workers.values()) {
       const snapshot = worker.task.snapshot;
       if (cwdFilter && !matchesTaskCwd(snapshot, cwdFilter)) {
+        continue;
+      }
+      if (conversationId && snapshot.conversationId !== conversationId) {
         continue;
       }
       seenTaskIds.add(snapshot.taskId);
@@ -585,6 +603,14 @@ export class WorkerManager {
     if (params.removeWorktree || params.deleteBranch) {
       for (const task of persistedTasks) {
         if (seenTaskIds.has(task.taskId)) continue;
+        if (isActiveTaskStatus(task.status) && !params.force) {
+          skipped.push({
+            taskId: task.taskId,
+            status: task.status,
+            reason: "Task is still active",
+          });
+          continue;
+        }
         const ref = extractWorktreeRef(task);
         if (!ref) continue;
         const hasArtifacts =

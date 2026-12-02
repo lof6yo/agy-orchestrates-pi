@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { MODEL_TIERS } from "../core/model-policy.ts";
+import { normalizeConversationId } from "../core/task-lifecycle.ts";
 import { WorkerManager } from "../core/worker-manager.ts";
 import { THINKING_LEVELS } from "../rpc/rpc-types.ts";
 
@@ -48,6 +49,14 @@ function formatErrorResult(error: unknown) {
   };
 }
 
+/** Safely read an Antigravity conversation ID from the MCP request `_meta` envelope. */
+function extractMetaConversationId(extra: unknown): string | undefined {
+  if (typeof extra !== "object" || extra === null) return undefined;
+  const meta = (extra as { _meta?: unknown })._meta;
+  if (typeof meta !== "object" || meta === null) return undefined;
+  return normalizeConversationId((meta as { conversationId?: unknown }).conversationId);
+}
+
 /** Create and configure the agy-orchestrates-pi MCP server instance. */
 export function createAgyOrchestratesPiServer(manager: WorkerManager = new WorkerManager()): {
   server: McpServer;
@@ -71,6 +80,13 @@ export function createAgyOrchestratesPiServer(manager: WorkerManager = new Worke
           .optional()
           .describe("Working directory for the Pi Worker (defaults to current working directory)."),
         name: z.string().min(1).optional().describe("Optional display name for the task."),
+        conversationId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Optional Antigravity conversation ID that owns this task, used to isolate parallel conversations in the same project.",
+          ),
         tier: z
           .enum(MODEL_TIERS)
           .optional()
@@ -107,9 +123,13 @@ export function createAgyOrchestratesPiServer(manager: WorkerManager = new Worke
           ),
       },
     },
-    async (args) => {
+    async (args, extra) => {
       try {
-        const result = await manager.dispatch(args);
+        const result = await manager.dispatch({
+          ...args,
+          conversationId:
+            args.conversationId ?? extractMetaConversationId(extra),
+        });
         return formatJsonResult(result);
       } catch (error) {
         return formatErrorResult(error);
@@ -195,6 +215,13 @@ export function createAgyOrchestratesPiServer(manager: WorkerManager = new Worke
           .min(1)
           .optional()
           .describe("Workspace directory filter when listing tasks."),
+        conversationId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Optional Antigravity conversation ID filter when listing tasks.",
+          ),
         verbose: z
           .boolean()
           .optional()
@@ -252,6 +279,13 @@ export function createAgyOrchestratesPiServer(manager: WorkerManager = new Worke
           .min(1)
           .optional()
           .describe("Workspace directory filter when cleaning up multiple tasks."),
+        conversationId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe(
+            "Optional Antigravity conversation ID filter when cleaning up multiple tasks.",
+          ),
         force: z
           .boolean()
           .optional()

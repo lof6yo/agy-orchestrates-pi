@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  getTaskToolCount,
   initTask,
   isActiveTaskStatus,
   isSettledTaskStatus,
@@ -18,6 +19,7 @@ describe("Delegation Task lifecycle (in-process)", () => {
     });
 
     assert.equal(state.snapshot.status, "running");
+    assert.equal(state.snapshot.toolCount, 0);
     assert.equal(state.epoch, 1);
     assert.equal(state.snapshot.seq, 0);
     assert.equal(isActiveTaskStatus(state.snapshot.status), true);
@@ -112,6 +114,34 @@ describe("Delegation Task lifecycle (in-process)", () => {
     assert.equal(settled.settledNow, true);
     assert.equal(settled.state.snapshot.status, "completed");
     assert.deepEqual(settled.effect, { type: "fetch_session_stats", epoch: 1 });
+  });
+
+  it("counts tools past MAX_RECENT_TOOLS while the recentTools ring buffer stays capped", () => {
+    let state = initTask({ taskId: "task-tool-count", cwd: "/repo", pid: 7 });
+    assert.equal(state.snapshot.toolCount, 0);
+    assert.equal(getTaskToolCount(state.snapshot), 0);
+
+    for (let i = 1; i <= 25; i++) {
+      state = stepTask(state, {
+        kind: "rpc_event",
+        event: { type: "tool_execution_start", toolCallId: `call-${i}`, toolName: "read" },
+        now: "2026-11-30T00:00:01.000Z",
+      }).state;
+    }
+
+    assert.equal(state.snapshot.recentTools.length, 20);
+    assert.equal(state.snapshot.toolCount, 25);
+    assert.equal(getTaskToolCount(state.snapshot), 25);
+
+    // Session stats are authoritative once available; legacy snapshots fall back to recentTools.
+    assert.equal(
+      getTaskToolCount({ stats: { toolCalls: 42 }, toolCount: 25, recentTools: [] }),
+      42,
+    );
+    assert.equal(
+      getTaskToolCount({ stats: null, toolCount: undefined, recentTools: state.snapshot.recentTools }),
+      20,
+    );
   });
 
   it("handles retry recovery vs failed assistant turn and handled prompt disposition", () => {

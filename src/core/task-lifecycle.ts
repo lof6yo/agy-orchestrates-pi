@@ -58,6 +58,7 @@ export interface PendingUiRequest {
 export interface TaskSnapshot {
   taskId: string;
   name?: string;
+  conversationId?: string;
   cwd: string;
   workspaceCwd?: string;
   repoRoot?: string;
@@ -71,6 +72,8 @@ export interface TaskSnapshot {
   seq: number;
   pendingUiRequest?: PendingUiRequest | null;
   recentTools: ToolActivity[];
+  /** Total tool executions observed, including entries evicted from `recentTools`. */
+  toolCount?: number;
   lastAssistantText: string | null;
   error: string | null;
   stats: TaskStats | null;
@@ -89,6 +92,7 @@ export interface InitTaskParams {
   cwd: string;
   pid: number | null;
   name?: string;
+  conversationId?: string;
   workspaceCwd?: string;
   repoRoot?: string;
   worktreePath?: string;
@@ -128,6 +132,13 @@ export interface TaskStepResult {
   effect?: TaskStepEffect;
 }
 
+/** Normalize an optional conversation ID to a trimmed non-empty string. */
+export function normalizeConversationId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 /** Return true when a Delegation Task is active (`running` or `needs_input`). */
 export function isActiveTaskStatus(status: TaskStatus): status is ActiveTaskStatus {
   return status === "running" || status === "needs_input";
@@ -155,13 +166,25 @@ export function taskDurationMs(
   return Math.max(0, Math.round(ended - started));
 }
 
+/**
+ * Best-effort total tool executions for a Delegation Task: session stats win, then
+ * the live counter, then the capped `recentTools` history.
+ */
+export function getTaskToolCount(
+  snapshot: Pick<TaskSnapshot, "stats" | "toolCount" | "recentTools">,
+): number {
+  return snapshot.stats?.toolCalls ?? snapshot.toolCount ?? snapshot.recentTools.length;
+}
+
 /** Create the initial `running` Delegation Task state (`epoch: 1`, `seq: 0`). */
 export function initTask(params: InitTaskParams): TaskState {
   const now = params.now ?? new Date().toISOString();
+  const conversationId = normalizeConversationId(params.conversationId);
   return {
     snapshot: {
       taskId: params.taskId,
       ...(params.name ? { name: params.name } : {}),
+      ...(conversationId ? { conversationId } : {}),
       cwd: params.cwd,
       ...(params.workspaceCwd ? { workspaceCwd: params.workspaceCwd } : {}),
       ...(params.repoRoot ? { repoRoot: params.repoRoot } : {}),
@@ -175,6 +198,7 @@ export function initTask(params: InitTaskParams): TaskState {
       seq: 0,
       pendingUiRequest: null,
       recentTools: [],
+      toolCount: 0,
       lastAssistantText: null,
       error: null,
       stats: null,
@@ -287,7 +311,8 @@ function applyRpcEvent(state: TaskState, event: RpcEvent, now: string): TaskStep
         status: "running",
       };
       const recentTools = [...state.snapshot.recentTools, activity].slice(-MAX_RECENT_TOOLS);
-      return persistTransition(state, { recentTools }, now);
+      const toolCount = (state.snapshot.toolCount ?? state.snapshot.recentTools.length) + 1;
+      return persistTransition(state, { recentTools, toolCount }, now);
     }
 
     case "tool_execution_end": {

@@ -17,6 +17,7 @@ import {
   observeWakeup,
   openWakeupWriter,
   parseWaitArgs,
+  readConversationOwnedTaskIds,
   resolveWakeupStateDir,
 } from "../src/core/wakeup.ts";
 
@@ -176,6 +177,20 @@ describe("Wakeup module (local-substitutable)", () => {
     assert.equal(isAttentionOrTerminalStatus("completed"), true);
     assert.equal(isAttentionOrTerminalStatus("failed"), true);
     assert.equal(isAttentionOrTerminalStatus("aborted"), true);
+  });
+
+  it("parses --quiet and --heartbeat waiter flags", () => {
+    const quiet = parseWaitArgs(["--task", "task-a", "--quiet"]);
+    assert.equal(quiet.quiet, true);
+    assert.equal(quiet.heartbeatSec, undefined);
+
+    assert.equal(parseWaitArgs(["--heartbeat", "0"]).heartbeatSec, 0);
+    assert.equal(parseWaitArgs(["--heartbeat", "15"]).heartbeatSec, 15);
+
+    // Invalid or missing values keep the heartbeat disabled rather than throwing.
+    assert.equal(parseWaitArgs(["--heartbeat", "-5"]).heartbeatSec, undefined);
+    assert.equal(parseWaitArgs(["--heartbeat", "soon"]).heartbeatSec, undefined);
+    assert.equal(parseWaitArgs(["--heartbeat"]).heartbeatSec, undefined);
   });
 
   it("evaluates Stop hook decisions and wait() resolution, timeout, and AbortSignal", async () => {
@@ -425,5 +440,272 @@ describe("Wakeup module (local-substitutable)", () => {
       tasks: [remaining],
     });
     assert.match((timeout as WaiterCliResult).summary, /still active: task-other/);
+  });
+
+  it("isolates parallel conversations by transcript ownership and explicit task conversationIds", () => {
+    const root = makeTempDir();
+    const workspace = path.join(root, "repo");
+    const nested = path.join(workspace, "packages", "app");
+    fs.mkdirSync(nested, { recursive: true });
+
+    const writer = openWakeupWriter({ stateDir: path.join(root, "state") });
+    writer.writeTask(initTask({ taskId: "task-a", cwd: nested, pid: 100 }).snapshot);
+    writer.writeTask(initTask({ taskId: "task-b", cwd: workspace, pid: 101 }).snapshot);
+
+    const convADir = path.join(root, "conversations", "conv-a");
+    const convBDir = path.join(root, "conversations", "conv-b");
+    fs.mkdirSync(convADir, { recursive: true });
+    fs.mkdirSync(convBDir, { recursive: true });
+
+    const dispatchContent = [
+      "Created At: 2026-01-01T00:00:00.000Z",
+      "Completed At: 2026-01-01T00:00:01.000Z",
+      JSON.stringify({
+        taskId: "task-a",
+        status: "running",
+        waitCommand: `node /tmp/wait.mjs --cwd "${workspace}" --task "task-a"`,
+      }),
+    ].join("\n");
+    fs.writeFileSync(
+      path.join(convADir, "transcript.jsonl"),
+      `${JSON.stringify({
+        step_index: 0,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        content: dispatchContent,
+      })}\n`,
+    );
+
+    // Conversation B only mentions task-a through user text, planning, status,
+    // file reads, and a raw task snapshot, so it must not claim ownership.
+    const taskSnapshot = JSON.stringify(
+      initTask({ taskId: "task-a", cwd: nested, pid: 100 }).snapshot,
+    );
+    const convBEntries = [
+      {
+        step_index: 0,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        content: "Please inspect task-a and run `node wait.mjs --task task-a`.",
+      },
+      {
+        step_index: 1,
+        source: "MODEL",
+        type: "PLANNER_RESPONSE",
+        tool_calls: [{ name: "pi_status", args: { taskId: "task-a" } }],
+        thinking: "task-a may still be running",
+      },
+      {
+        step_index: 2,
+        source: "MODEL",
+        type: "GENERIC",
+        content: [
+          "Created At: 2026-01-01T00:00:02.000Z",
+          "Completed At: 2026-01-01T00:00:03.000Z",
+          JSON.stringify({ tasks: [{ taskId: "task-a", status: "running" }] }),
+        ].join("\n"),
+      },
+      {
+        step_index: 3,
+        source: "MODEL",
+        type: "GENERIC",
+        content: [
+          "Created At: 2026-01-01T00:00:02.000Z",
+          "Completed At: 2026-01-01T00:00:03.000Z",
+          "Showing lines 1-3 of 3",
+          taskSnapshot,
+        ].join("\n"),
+      },
+      {
+        step_index: 4,
+        source: "MODEL",
+        type: "GENERIC",
+        content: "waitCommand: node wait.mjs --task task-a",
+      },
+    ];
+    fs.writeFileSync(
+      path.join(convBDir, "transcript.jsonl"),
+      `${convBEntries.map((entry) => JSON.stringify(entry)).join("\n")}\n`,
+    );
+
+    const reader = observeWakeup({ stateDir: writer.stateDir });
+    const workspacePaths = [workspace];
+
+    const convA = reader.evaluateStopHook({
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: true,
+      workspacePaths,
+      conversationId: "conv-a",
+      transcriptPath: path.join(convADir, "transcript.jsonl"),
+    });
+    assert.equal("decision" in convA ? convA.decision : undefined, "continue");
+    assert.match("reason" in convA ? convA.reason : "", /task-a/);
+    assert.doesNotMatch("reason" in convA ? convA.reason : "", /task-b/);
+
+    const convB = reader.evaluateStopHook({
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: true,
+      workspacePaths,
+      conversationId: "conv-b",
+      transcriptPath: path.join(convBDir, "transcript.jsonl"),
+    });
+    assert.deepEqual(convB, {});
+    assert.deepEqual(
+      readConversationOwnedTaskIds(path.join(convADir, "transcript.jsonl")),
+      new Set(["task-a"]),
+    );
+    assert.deepEqual(
+      readConversationOwnedTaskIds(path.join(convBDir, "transcript.jsonl")),
+      new Set(),
+    );
+
+    // Explicit task ownership isolates conversations without reading a transcript.
+    const explicitWriter = openWakeupWriter({
+      stateDir: path.join(root, "explicit-state"),
+    });
+    explicitWriter.writeTask(
+      initTask({
+        taskId: "task-owned-a",
+        cwd: workspace,
+        pid: 102,
+        conversationId: "  conv-a  ",
+      }).snapshot,
+    );
+    assert.equal(explicitWriter.readTask("task-owned-a")?.conversationId, "conv-a");
+
+    const explicitReader = observeWakeup({ stateDir: explicitWriter.stateDir });
+    const explicitA = explicitReader.evaluateStopHook({
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: true,
+      workspacePaths,
+      conversationId: "conv-a",
+    });
+    assert.equal("decision" in explicitA ? explicitA.decision : undefined, "continue");
+    assert.match("reason" in explicitA ? explicitA.reason : "", /task-owned-a/);
+    assert.deepEqual(
+      explicitReader.evaluateStopHook({
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        workspacePaths,
+        conversationId: "conv-b",
+      }),
+      {},
+    );
+    assert.deepEqual(
+      explicitReader.evaluateStopHook({
+        terminationReason: "NO_TOOL_CALL",
+        fullyIdle: true,
+        workspacePaths,
+      }),
+      {},
+    );
+  });
+
+  it("resolves truncated transcript content from the sibling transcript_full.jsonl", () => {
+    const root = makeTempDir();
+    const workspace = path.join(root, "ws");
+    fs.mkdirSync(workspace);
+
+    const writer = openWakeupWriter({ stateDir: path.join(root, "state") });
+    writer.writeTask(initTask({ taskId: "task-trunc", cwd: workspace, pid: 1 }).snapshot);
+    writer.writeTask(initTask({ taskId: "task-decoy", cwd: workspace, pid: 2 }).snapshot);
+
+    const conversationDir = path.join(root, "conversation");
+    fs.mkdirSync(conversationDir);
+    fs.writeFileSync(
+      path.join(conversationDir, "transcript.jsonl"),
+      `${JSON.stringify({
+        step_index: 7,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        truncated_fields: ["content"],
+        content: "Created At: 2026-01-01T00:00:00.000Z\nCompleted At: 2026-01-01T00:00:01.000Z\n<truncated 2048 bytes>",
+      })}\n${JSON.stringify({
+        step_index: 8,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        content: "No task output here.",
+      })}\n`,
+    );
+
+    const fullEntry = (stepIndex: number, taskId: string) =>
+      JSON.stringify({
+        step_index: stepIndex,
+        source: "MODEL",
+        type: "GENERIC",
+        status: "DONE",
+        content: [
+          "Created At: 2026-01-01T00:00:00.000Z",
+          "Completed At: 2026-01-01T00:00:01.000Z",
+          JSON.stringify({
+            taskId,
+            status: "running",
+            waitCommand: `node wait.mjs --cwd "${workspace}" --task ${taskId}`,
+          }),
+        ].join("\n"),
+      });
+    fs.writeFileSync(
+      path.join(conversationDir, "transcript_full.jsonl"),
+      `${fullEntry(7, "task-trunc")}\n${fullEntry(8, "task-decoy")}\n`,
+    );
+
+    assert.deepEqual(
+      readConversationOwnedTaskIds(path.join(conversationDir, "transcript.jsonl")),
+      new Set(["task-trunc"]),
+    );
+
+    const reader = observeWakeup({ stateDir: writer.stateDir });
+    const blocked = reader.evaluateStopHook({
+      terminationReason: "NO_TOOL_CALL",
+      fullyIdle: true,
+      cwd: workspace,
+      conversationId: "conv-trunc",
+      transcriptPath: path.join(conversationDir, "transcript.jsonl"),
+    });
+    assert.match("reason" in blocked ? blocked.reason : "", /task-trunc/);
+    assert.doesNotMatch("reason" in blocked ? blocked.reason : "", /task-decoy/);
+
+    // Missing the sibling full transcript fails closed instead of trusting truncation.
+    fs.rmSync(path.join(conversationDir, "transcript_full.jsonl"));
+    assert.deepEqual(
+      readConversationOwnedTaskIds(path.join(conversationDir, "transcript.jsonl")),
+      new Set(),
+    );
+  });
+
+  it("fails closed when a conversation transcript is missing, unreadable, or malformed", () => {
+    const root = makeTempDir();
+    const workspace = path.join(root, "ws");
+    fs.mkdirSync(workspace);
+
+    const writer = openWakeupWriter({ stateDir: path.join(root, "state") });
+    writer.writeTask(initTask({ taskId: "task-orphan", cwd: workspace, pid: 1 }).snapshot);
+    const reader = observeWakeup({ stateDir: writer.stateDir });
+
+    const malformedPath = path.join(root, "malformed-transcript.jsonl");
+    fs.writeFileSync(malformedPath, '{not json\n{"content":"{\\"taskId\\":\\"task-orphan\\"}"}\n');
+
+    for (const transcriptPath of [
+      undefined,
+      "   ",
+      path.join(root, "missing", "transcript.jsonl"),
+      root,
+      malformedPath,
+    ]) {
+      assert.deepEqual(readConversationOwnedTaskIds(transcriptPath), new Set());
+      assert.deepEqual(
+        reader.evaluateStopHook({
+          terminationReason: "NO_TOOL_CALL",
+          fullyIdle: true,
+          cwd: workspace,
+          conversationId: "conv-a",
+          transcriptPath,
+        }),
+        {},
+      );
+    }
   });
 });

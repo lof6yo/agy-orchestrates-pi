@@ -1,6 +1,7 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  getTaskToolCount,
   isActiveTaskStatus,
   taskDurationMs,
   type TaskSnapshot,
@@ -36,6 +37,9 @@ export interface WaiterCliFormatOptions {
 }
 
 const TRIGGERED_RECENT_TOOL_LIMIT = 5;
+
+/** Default idle heartbeat interval between stderr progress lines. */
+export const DEFAULT_PROGRESS_HEARTBEAT_MS = 30_000;
 
 /** Human-readable duration such as `450ms`, `12s`, `3m05s`, or `1h02m`. */
 export function formatElapsed(ms: number): string {
@@ -126,10 +130,55 @@ export function formatWaiterProgress(
   const elapsed = formatElapsed(taskDurationMs(task, now));
   const lastTool = task.recentTools.at(-1)?.toolName;
   if (lastTool) {
-    const toolCount = task.stats?.toolCalls ?? task.recentTools.length;
+    const toolCount = getTaskToolCount(task);
     return `${label} ${task.status} — ${lastTool} (${toolCount} tools, ${elapsed})`;
   }
   return `${label} ${task.status} (${elapsed})`;
+}
+
+export interface WaiterProgressTrackerOptions {
+  /** Idle heartbeat interval in milliseconds; `0` disables periodic heartbeats. */
+  heartbeatMs?: number;
+  /** Suppress stderr progress lines entirely. */
+  quiet?: boolean;
+}
+
+interface WaiterProgressEmission {
+  key: string;
+  emittedAt: number;
+}
+
+/**
+ * Build a stderr progress filter that emits only on semantic change (status or new
+ * tool) plus a coarse idle heartbeat, so streaming text deltas never flood stderr.
+ */
+export function createWaiterProgressTracker(
+  options: WaiterProgressTrackerOptions = {},
+): (task: TaskSnapshot, now?: number) => string | null {
+  const heartbeatMs = options.heartbeatMs ?? DEFAULT_PROGRESS_HEARTBEAT_MS;
+  const quiet = options.quiet === true;
+  const lastEmitted = new Map<string, WaiterProgressEmission>();
+
+  return (task: TaskSnapshot, now: number = Date.now()): string | null => {
+    if (quiet) return null;
+
+    const lastTool = task.recentTools.at(-1);
+    const key = [
+      task.status,
+      lastTool?.toolCallId ?? "",
+      lastTool?.toolName ?? "",
+      getTaskToolCount(task),
+    ].join("\u0000");
+
+    const prev = lastEmitted.get(task.taskId);
+    const semanticChange = prev === undefined || prev.key !== key;
+    const heartbeatDue =
+      heartbeatMs > 0 && prev !== undefined && now - prev.emittedAt >= heartbeatMs;
+    if (!semanticChange && !heartbeatDue) return null;
+
+    lastEmitted.set(task.taskId, { key, emittedAt: now });
+    return formatWaiterProgress(task, now);
+  };
 }
 
 async function main(): Promise<void> {
@@ -143,13 +192,18 @@ async function main(): Promise<void> {
   process.once("SIGINT", () => controller.abort(130));
   process.once("SIGTERM", () => controller.abort(143));
 
-  const lastProgress = new Map<string, string>();
+  const trackProgress = createWaiterProgressTracker({
+    quiet: spec.quiet,
+    heartbeatMs:
+      spec.heartbeatSec !== undefined
+        ? Math.round(spec.heartbeatSec * 1000)
+        : DEFAULT_PROGRESS_HEARTBEAT_MS,
+  });
   const onProgress = (tasks: TaskSnapshot[]): void => {
     const now = Date.now();
     for (const task of tasks) {
-      const line = formatWaiterProgress(task, now);
-      if (lastProgress.get(task.taskId) === line) continue;
-      lastProgress.set(task.taskId, line);
+      const line = trackProgress(task, now);
+      if (line === null) continue;
       process.stderr.write(`${line}\n`);
     }
   };
